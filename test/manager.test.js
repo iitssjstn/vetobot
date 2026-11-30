@@ -335,3 +335,31 @@ test('AI-trader ophalen: live gezette recepten altijd meevragen (keep), extra re
   await manager.refreshAgent();
   assert.equal(a.bot.getAgent().extras.length, 0);
 });
+
+test('afsluiten: wacht op een lopende order, koopt niets nieuws meer, en stopt daarna', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vetobot-shutdown-'));
+  const users = new Users(dir);
+  const config = { dataDir: dir, liveTrading: false, pairs: ['BTC/EUR'], timeframe: '1h', checkIntervalMinutes: 15,
+    paper: { startBalanceEur: 500 }, risk: {}, strategy: {}, ai: { provider: 'none' } };
+  const manager = new BotManager({ config, users, log: quiet, shared: fakeMarket().shared, makePrivateExchange: () => ({}) });
+  const ctx = manager.ensure(users.setup({ username: 'justin', password: 'lang-genoeg-123', code: users.setupCode }, 'x').user);
+  // Een order die nog 150 ms loopt (net bij de beurs, nog niet opgeslagen).
+  let done = false;
+  ctx.bot.ordering.add('BTC/EUR');
+  ctx.bot.tickPromise = new Promise((r) => setTimeout(() => { done = true; ctx.bot.ordering.delete('BTC/EUR'); ctx.bot.tickPromise = null; r(); }, 150));
+  const t0 = Date.now();
+  await manager.shutdown(2000);
+  assert.ok(done, 'eerst de order afgemaakt');
+  assert.ok(Date.now() - t0 >= 140);
+  assert.equal(ctx.bot.shuttingDown, true, 'geen nieuwe aankopen meer');
+  assert.equal(manager.contexts.size, 0, 'daarna gestopt');
+  // Hangt een order te lang, dan toch stoppen na de wachttijd.
+  const m2 = new BotManager({ config, users, log: quiet, shared: fakeMarket().shared, makePrivateExchange: () => ({}) });
+  const c2 = m2.ensure(users.admin);
+  c2.bot.ordering.add('ETH/EUR');
+  c2.bot.tickPromise = new Promise(() => {});
+  const t1 = Date.now();
+  await m2.shutdown(200);
+  assert.ok(Date.now() - t1 < 1500, 'niet eindeloos wachten');
+  assert.equal(m2.contexts.size, 0);
+});

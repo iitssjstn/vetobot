@@ -70,12 +70,19 @@ for (const ctx of manager.contexts.values()) {
 
 const server = startServer({ config, users, manager });
 
-function shutdown(sig) {
-  console.info(`${sig} ontvangen, afsluiten...`);
-  manager.stopAll();
+// Eerst lopende checks en orders laten afmaken (SHUTDOWN_WAIT_MS, standaard 8 sec: Docker stopt na 10 sec hard),
+// zodat een order die net bij de beurs is gelukt ook als positie wordt opgeslagen.
+let shuttingDown = false;
+async function shutdown(sig) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.info(`${sig} ontvangen, afsluiten (lopende orders eerst afmaken)...`);
+  const waitMs = Number(process.env.SHUTDOWN_WAIT_MS) > 0 ? Number(process.env.SHUTDOWN_WAIT_MS) : 8000;
+  setTimeout(() => process.exit(0), waitMs + 5000).unref();
+  try { await manager.shutdown(waitMs); } catch (err) { console.error(`Afsluiten: ${err.message}`); manager.stopAll(); }
   runState.clean();
   server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 5000).unref();
+  setTimeout(() => process.exit(0), 2000).unref();
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
