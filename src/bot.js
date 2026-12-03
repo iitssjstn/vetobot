@@ -2499,6 +2499,11 @@ export class Bot {
 
   // Geen dubbele orders: loopt er voor deze coin al een order, of staat er al een positie, dan niets doen.
   async #open(pair, reason, indicators = null) {
+    // De bot sluit af (update/herstart): geen nieuwe aankopen meer beginnen.
+    if (this.shuttingDown) {
+      this.#event('warn', pair, 'Niet gekocht: de bot sluit af');
+      return BUSY;
+    }
     if (this.ordering.has(pair) || this.store.state.positions[pair]) {
       this.#event('warn', pair, 'Niet gekocht: er loopt al een order of er staat al een positie voor deze coin');
       return BUSY;

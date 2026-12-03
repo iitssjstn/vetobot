@@ -880,6 +880,28 @@ export class BotManager {
     fs.renameSync(dir, target);
   }
 
+  // Netjes afsluiten (update/herstart): eerst niets nieuws meer starten, dan wachten tot lopende checks en
+  // orders klaar zijn (anders kan een order bij de beurs gelukt zijn zonder dat de positie is opgeslagen),
+  // dan pas alles stoppen en opslaan. Hooguit waitMs; daarna toch stoppen.
+  async shutdown(waitMs = 8000) {
+    for (const ctx of this.contexts.values()) {
+      clearTimeout(ctx.timer);
+      clearTimeout(ctx.watchTimer);
+      ctx.timer = null;
+      ctx.watchTimer = null;
+      ctx.bot.shuttingDown = true;
+    }
+    const busy = () => [...this.contexts.values()].some(({ bot }) => bot.tickPromise || bot.ordering?.size || bot.watching);
+    const until = Date.now() + waitMs;
+    const idle = Promise.all([...this.contexts.values()].map(({ bot }) =>
+      Promise.allSettled([bot.tickPromise, bot.queue].filter(Boolean))));
+    await Promise.race([idle, new Promise((r) => setTimeout(r, waitMs))]);
+    while (busy() && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    const left = [...this.contexts.values()].filter(({ bot }) => bot.ordering?.size).map(({ bot }) => [...bot.ordering].join(', '));
+    if (left.length) this.log.warn(`Afsluiten terwijl er nog een order liep (${left.join('; ')}); controleer de saldocontrole na de start`);
+    this.stopAll();
+  }
+
   stopAll() {
     clearInterval(this.summaryTimer);
     clearInterval(this.healthTimer);

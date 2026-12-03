@@ -366,9 +366,25 @@ export class LiveBroker {
     }
     try {
       return await this.ex.fetchOrder(order.id, pair);
-    } catch {
-      throw new Error(`Limietorder ${order.id} bij Bitvavo: stand onbekend (${err?.message ?? err})`);
+    } catch (fetchErr) {
+      // Bitvavo kent de order niet meer (bijv. errorCode 240 "No active order found": net gevuld of al weg).
+      // Dan de echte uitvoeringen van deze order uit je handelsgeschiedenis halen: geen uitvoeringen = niet gevuld.
+      const fromTrades = await this.#orderFromTrades(order, pair).catch(() => null);
+      if (fromTrades) return fromTrades;
+      throw new Error(`Limietorder ${order.id} bij Bitvavo: stand onbekend (${err?.message ?? err}; opvragen: ${fetchErr?.message ?? fetchErr})`);
     }
+  }
+
+  // Stand van een order afgeleid uit je trades bij Bitvavo (fetchMyTrades). null als dat niet kan.
+  async #orderFromTrades(order, pair) {
+    if (typeof this.ex.fetchMyTrades !== 'function' || !order?.id) return null;
+    const since = (Number(order.timestamp) || Date.now() - 15 * 60000) - 60000;
+    const trades = (await this.ex.fetchMyTrades(pair, since)).filter((t) => String(t.order ?? t.info?.orderId ?? '') === String(order.id));
+    const filled = trades.reduce((a, t) => a + (Number(t.amount) || 0), 0);
+    const cost = trades.reduce((a, t) => a + (Number(t.cost) || (Number(t.amount) || 0) * (Number(t.price) || 0)), 0);
+    const fees = trades.flatMap((t) => (t.fees?.length ? t.fees : t.fee ? [t.fee] : []));
+    return { id: order.id, symbol: pair, side: order.side, amount: order.amount, filled, remaining: Math.max(0, (Number(order.amount) || filled) - filled),
+      cost, average: filled > 0 ? cost / filled : order.price, price: order.price, fees, status: 'canceled', fromTrades: true };
   }
 
   // Zelfde betekenis als in paper: bij kopen is costEur wat je in totaal betaalde (inclusief fee),
