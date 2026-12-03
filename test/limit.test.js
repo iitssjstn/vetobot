@@ -182,3 +182,30 @@ test('live: limiet-koop, verbinding weg tijdens het wachten → limietorder gean
   await assert.rejects(new LiveBroker(ex).buy('X/EUR', 50, { limit: true, waitSec: 5 }), /timed out/);
   assert.equal(ex.calls.filter((c) => c[0] === 'cancel').length, 2, 'ook bij onbekende stand eerst annuleren');
 });
+
+test('live: limietorder onbekend bij Bitvavo (errorCode 240) → stand uit de handelsgeschiedenis: niet gevuld = geen aankoop, gevuld = echte fill', async () => {
+  const ccxt = (await import('ccxt')).default;
+  const notFound = () => new ccxt.OrderNotFound('bitvavo {"errorCode":240,"error":"No active order found."}');
+  // Niet gevuld: geen trades voor deze order → gewoon "niet gekocht", geen fout.
+  const ex = fakeLive({ fillLimit: 'none' });
+  ex.fetchOrder = async () => { throw notFound(); };
+  ex.cancelOrder = async () => { throw notFound(); };
+  ex.fetchMyTrades = async () => [{ order: 'iets-anders', amount: 1, cost: 10, price: 10 }];
+  assert.equal(await new LiveBroker(ex).buy('X/EUR', 50, { limit: true, waitSec: 5 }), null);
+  // Wel gevuld: trades van precies deze order → een echte fill met hoeveelheid, prijs en fee.
+  const ex2 = fakeLive({ fillLimit: 'none' });
+  let id = null;
+  const co = ex2.createOrder.bind(ex2);
+  ex2.createOrder = async (...a) => { const o = await co(...a); id = o.id; return o; };
+  ex2.fetchOrder = async () => { throw notFound(); };
+  ex2.cancelOrder = async () => { throw notFound(); };
+  ex2.fetchMyTrades = async () => [{ order: id, amount: 2, cost: 20, price: 10, fee: { currency: 'EUR', cost: 0.03 } }];
+  const fill = await new LiveBroker(ex2).buy('X/EUR', 50, { limit: true, waitSec: 5 });
+  assert.ok(fill, 'gevuld');
+  assert.equal(fill.amount, 2);
+  assert.equal(fill.price, 10);
+  assert.ok(Math.abs(fill.costEur - 20.03) < 1e-9);
+  // Ook de geschiedenis onbereikbaar: dan blijft het "onbekend" (bot blokkeert aankopen tot de saldocontrole).
+  ex2.fetchMyTrades = async () => { throw new ccxt.RequestTimeout('timed out'); };
+  await assert.rejects(new LiveBroker(ex2).buy('X/EUR', 50, { limit: true, waitSec: 5 }), /stand onbekend/);
+});
