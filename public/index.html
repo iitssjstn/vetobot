@@ -593,8 +593,8 @@
       <div class="panel" id="ln-check" style="margin-bottom:16px"><div class="panel-h"><h2><svg class="i"><use href="#i-check"/></svg>Leert hij echt?</h2><span class="hint" id="ln-check-hint"></span></div>
         <div class="panel-b" id="ln-check-body"><p class="muted" style="margin:0">Laden…</p></div></div>
       <div class="panel" id="ln-venue" style="margin-bottom:16px"><div class="panel-h"><h2><svg class="i"><use href="#i-link"/></svg>Bitvavo ↔ Bybit</h2><span class="hint" id="ln-venue-hint"></span></div>
-        <div class="panel-b"><div id="ln-venue-body"><p class="muted" style="margin:0">Laden…</p></div>
-          <div class="row-actions" style="margin:12px 0 0;flex-wrap:wrap"><button class="btn sm" type="button" id="ln-venue-refresh">Opnieuw vergelijken</button><span class="msg" id="ln-venue-msg"></span></div></div></div>
+        <details class="panel-b" id="ln-venue-fold"><summary style="cursor:pointer;font-size:13.5px" id="ln-venue-sum">Toon de vergelijking</summary><div style="margin-top:10px"><div id="ln-venue-body"><p class="muted" style="margin:0">Laden…</p></div>
+          <div class="row-actions" style="margin:12px 0 0;flex-wrap:wrap"><button class="btn sm" type="button" id="ln-venue-refresh">Opnieuw vergelijken</button><span class="msg" id="ln-venue-msg"></span></div></div></details></div>
       <div class="row-actions" style="margin:0 0 14px;flex-wrap:wrap">
         <select id="ln-mode" aria-label="Modus" style="width:auto"><option value="">Huidige modus</option><option value="paper">Paper</option><option value="live">Live</option></select>
         <select id="ln-days" aria-label="Periode" style="width:auto"><option value="7">7 dagen</option><option value="30" selected>30 dagen</option><option value="90">90 dagen</option><option value="365">1 jaar</option></select>
@@ -2945,6 +2945,14 @@ async function loadVenueCompare() {
   if (vcData?.busy && isOn('learning')) vcTimer = setTimeout(loadVenueCompare, 4000);
 }
 const VC_HOST = { 'bybit.com': 'Bybit (bybit.com)', 'bybit.eu': 'Bybit EU', 'bybit.nl': 'Bybit NL' };
+// Het blok Bitvavo ↔ Bybit is standaard ingeklapt; open/dicht wordt per browser onthouden.
+{
+  const f = document.getElementById('ln-venue-fold');
+  if (f) {
+    try { f.open = localStorage.getItem('vb-ln-venue-fold') === '1'; } catch { /* geen opslag */ }
+    f.addEventListener('toggle', () => { try { localStorage.setItem('vb-ln-venue-fold', f.open ? '1' : '0'); } catch { /* geen opslag */ } });
+  }
+}
 function renderVenueCompare() {
   const d = vcData, body = $('ln-venue-body');
   if (!d || !body) return;
@@ -2962,6 +2970,9 @@ function renderVenueCompare() {
   }
   const v = d.verdict ?? {};
   const T = d.thresholds ?? {};
+  // Ingeklapt: alleen het oordeel in één regel.
+  const sumEl = $('ln-venue-sum');
+  if (sumEl) sumEl.textContent = `${({ ok: '✅', warn: '⚠️', bad: '❌', nodata: '⏳' })[v.level] ?? ''} ${v.text ?? 'Vergelijking'} · ${Array.isArray(d.coins) ? d.coins.length : 0} coins (klik om te tonen)`;
   const st = (status, html, title = '') => `<span class="vc-s ${esc(status ?? '')}"${title ? ` title="${esc(title)}"` : ''}>${html}</span>`;
   const SHORT = { ok: '✓ goed genoeg', warn: '! let op', bad: '✕ apart leren' };
   const verdictBadge = (c) => `<span class="badge ${LC_BADGE[c.status] ?? 'soft'}" title="${esc(c.text ?? '')}">${esc(c.status === 'nodata' && c.progress ? `${c.progress.have} van ${c.progress.need}` : c.error ? '! niet te vergelijken' : SHORT[c.status] ?? c.text ?? '')}</span>`;
@@ -2986,7 +2997,7 @@ function renderVenueCompare() {
     '<p class="muted" style="margin:0">Geen coins die op beide beurzen bestaan.</p>';
   const PT = { price: 'Prijsverschil', corr: 'Koersen bewegen gelijk', vol: 'Even onrustig', volume: 'Volume', features: 'Het model ziet hetzelfde', model: 'Verwachting AI-trader', trades: 'Echte trades' };
   const ICON = { ok: '✅', warn: '⚠️', bad: '❌', nodata: '⏳' };
-  const detail = rows.filter((c) => c.status !== 'ok' || c.parts).map((c) => `<details class="vc-det"${c.status === 'bad' ? ' open' : ''}><summary>${ICON[c.status] ?? ''} ${esc(c.pair.split('/')[0])}: ${esc(c.text ?? '')}</summary>
+  const detail = rows.filter((c) => c.status !== 'ok' || c.parts).map((c) => `<details class="vc-det"><summary>${ICON[c.status] ?? ''} ${esc(c.pair.split('/')[0])}: ${esc(c.text ?? '')}</summary>
       <ul>${c.detail ? `<li>${esc(c.detail.charAt(0).toUpperCase() + c.detail.slice(1))}.</li>` : ''}${Object.entries(c.parts ?? {}).map(([k, p]) => `<li>${ICON[p.status] ?? ''} <b>${esc(PT[k] ?? k)}:</b> ${esc(p.text ?? '')}</li>`).join('')}
       ${c.action ? `<li><b>Wat je kunt doen:</b> ${esc(c.action)}</li>` : ''}</ul></details>`).join('');
   const bt = (d.backtest?.recipes ?? []).filter((r) => r.bybit || r.bitvavo);
