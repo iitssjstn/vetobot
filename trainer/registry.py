@@ -355,6 +355,13 @@ class Registry:
         def go(db):
             act, pin = self._get(db, 'active'), self._get(db, 'pinned')
             rows = db.execute(f'SELECT {self._COLS} FROM sessions ORDER BY version DESC LIMIT ?', (int(limit),)).fetchall()
+            # Gepromote/teruggezette versies en de actieve versie altijd meesturen, ook als ze ouder zijn dan de
+            # laatste `limit` sessies (anders toont het dashboard "nog geen gepromote modelversies" en geen praktijk).
+            seen = {r[0] for r in rows}
+            key = [act] if act is not None else []
+            extra = db.execute(f"SELECT {self._COLS} FROM sessions WHERE (decision IN ('promoted', 'rollback')"
+                               f"{' OR version = ?' if key else ''}) ORDER BY version DESC LIMIT 200", key).fetchall()
+            rows = sorted(list(rows) + [r for r in extra if r[0] not in seen], key=lambda r: r[0], reverse=True)
             versions = [self._row(r, act) for r in rows]
             total = self._get(db, 'sessions', None)
             if total is None:
