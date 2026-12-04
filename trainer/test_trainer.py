@@ -1657,6 +1657,19 @@ class Registry(unittest.TestCase):
                 'settings': {'timeframe': '15m'}, 'metrics': {'test': {'profitFactor': float('inf')}}, 'decision': decision,
                 'reason': 'omdat', 'comparedTo': None}
 
+    def test_summary_keeps_old_promoted_and_active_versions(self):
+        # Een gepromote (actieve) versie ouder dan de laatste `limit` sessies verdween uit de lijst:
+        # het dashboard toonde dan "nog geen gepromote modelversies" en geen praktijk.
+        r1 = self.reg.record(self.rec('promoted'), snapshot={'recipeKey': 'A', 'entry': 1, 'exit': 2})
+        for _ in range(5):
+            self.reg.record(self.rec('rejected'))
+        out = self.reg.summary(3)
+        vs = [v['version'] for v in out['versions']]
+        self.assertIn(r1['version'], vs)
+        self.assertEqual(out['active'], r1['version'])
+        self.assertEqual(vs, sorted(vs, reverse=True))
+        self.assertEqual(len(vs), 4)
+
     def test_versions_snapshots_and_summary(self):
         r1 = self.reg.record(self.rec('promoted'), snapshot={'recipeKey': 'A', 'entry': 1, 'exit': 2})
         r2 = self.reg.record(self.rec('rejected'))
