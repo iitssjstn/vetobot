@@ -2592,6 +2592,8 @@ export class Bot {
     // denkt een tweede aankoop in dezelfde ronde dat het geld er nog is (en weigert Bitvavo de order).
     else if (this.liveBalance) {
       this.liveBalance.eurFree = Math.max(0, this.liveBalance.eurFree - fill.costEur);
+      // Ook het totaal (de portefeuille is totaal + posities): anders telde een aankoop dubbel tot de volgende saldo-ophaling.
+      if (Number.isFinite(this.liveBalance.eurTotal)) this.liveBalance.eurTotal = Math.max(0, this.liveBalance.eurTotal - fill.costEur);
       if (this.liveBalance.quote && Number.isFinite(fill.costQuote)) this.liveBalance.quoteFree = Math.max(0, this.liveBalance.quoteFree - fill.costQuote);
     }
     this.store.state.positions[pair] = {
@@ -3248,6 +3250,7 @@ export class Bot {
       // laatste saldo-ophaling; dan zit de opbrengst al in het saldo en telde hij dubbel ("soms extra vrij").
       // Het saldo wordt bij de volgende check toch opnieuw opgehaald.
       this.liveBalance.eurFree += fill.costEur;
+      if (Number.isFinite(this.liveBalance.eurTotal)) this.liveBalance.eurTotal += fill.costEur;
       if (this.liveBalance.quote && Number.isFinite(fill.costQuote)) this.liveBalance.quoteFree += fill.costQuote;
     }
     // Grootste koerswinst en -verlies tijdens de trade (MFE/MAE), in % van de instapkoers.
