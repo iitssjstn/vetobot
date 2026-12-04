@@ -423,3 +423,20 @@ test('Live: verkoop geweigerd onder het Bitvavo-minimum (212) → duidelijke fou
   await bot.closeManual('BTC/EUR');
   assert.equal(bot.store.state.positions['BTC/EUR'], undefined);
 });
+
+test('Live: na een verkoop (ook via de stop bij de beurs) klopt het vrije saldo met de beurs (niet dubbel geteld)', async () => {
+  const { bot, ex } = setupLive();
+  await buyTicks(bot, ex, () => bot.store.state.positions['BTC/EUR']);
+  const pos = bot.store.state.positions['BTC/EUR'];
+  ex.partial(pos.exchangeStop.orderId, 1); // de stop gaat helemaal af bij Bitvavo, vóór de volgende saldo-ophaling
+  ex.orders[pos.exchangeStop.orderId].status = 'closed';
+  bot.stopCheckedAt = {};
+  ex.prices = [...ex.prices, ex.prices.at(-1)];
+  // De bot mag in dezelfde check niet opnieuw kopen (anders verandert het saldo door die aankoop).
+  bot.getAgent = () => null;
+  await bot.tick();
+  assert.equal(bot.store.state.positions['BTC/EUR'], undefined, 'positie afgesloten met de uitvoering van de stop');
+  assert.match(bot.store.state.trades[0].exitReason, /Stop-loss bij/);
+  const real = (await ex.fetchBalance()).EUR.free;
+  assert.ok(Math.abs(bot.liveBalance.eurFree - real) < 1e-6, `vrij saldo ${bot.liveBalance.eurFree} = Bitvavo ${real}`);
+});
