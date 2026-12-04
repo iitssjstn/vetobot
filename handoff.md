@@ -27,10 +27,11 @@ De eigenaar handelt live (op eigen risico, met eigen inzet). Eerste echte trade 
 
 ## Staat van de code
 
-- `main` = `64ae98d` "Merge pull request #29 from iitssjstn/claude/bybit-trainer" (bevat PR #4 t/m #29). Image-build groen.
+- `main` = `d5b26ec` "Merge pull request #41 from iitssjstn/claude/live-balance-refresh" (bevat PR #4 t/m #41).
+- GitHub: de MCP-GitHub-tools zijn niet meer beschikbaar; PR's maken/mergen gaat met `gh api` (REST), bv. `gh api repos/iitssjstn/vetobot/pulls -f title=… -f head=… -f base=main -F body=@bestand` en `gh api -X PUT repos/iitssjstn/vetobot/pulls/N/merge -f merge_method=merge`.
 - CI draait `npm test` en **alle** Python-tests; images worden alleen gebouwd bij een push naar `main`. Sinds PR #18 stopt een nieuwere build een oudere (`concurrency`), anders kon een oude build `latest` overschrijven.
-- De eigenaar heeft de thuisserver bijgewerkt tot en met PR #17 (26 november) en ziet de nieuwe indeling; VPS t/m PR #11. Na elke update van de bot zet hij de recepten opnieuw live (Trainer → Live, bulkknop).
-- Tests op `main`: `npm test` 366/366 (minder door het weghalen van de klassieke strategie); `cd trainer && python -m unittest discover -p "test*.py"` 164 OK.
+- De eigenaar werkt zelf bij na elke merge (thuisserver; VPS als `trainer/` veranderde). Hij handelt live op Bitvavo; Bybit EU alleen paper. Na elke update van de bot zet hij de recepten opnieuw live (Trainer → Live, bulkknop).
+- Tests op `main`: `npm test` 401/401; `cd trainer && python -m unittest discover -p "test*.py"` 167 OK.
 - Eigenaar werkt via Termius (mobiel) op de thuisserver (`/opt/media-stack`). Claude Code draait daar niet (CPU zonder AVX: "Illegal instruction").
 
 ## Active files
@@ -81,6 +82,19 @@ De eigenaar handelt live (op eigen risico, met eigen inzet). Eerste echte trade 
    - Leerserver: Bybit-trades apart (`agent_trades-bybit.json`), livecheck/kosten/kalibratie per beurs, Bybit-candles (`trainer/venues.py`, `candles-bybit/`), `trainer/venue_eval.py` speelt actieve recepten na op Bybit (`venueStats.bybit`). Bot: `venueCostShift` op Bybit. Bitvavo-uitkomsten aantoonbaar identiek.
    - NIET getest met een echt Bybit-account: TP/SL-statusverloop, foutcodes, minimums, fees, kline-antwoord. Eigenaar heeft Bybit live nog niet aangezet.
 
+14. Na PR #29 (allemaal gemerged):
+   - #31 wisselen van beurs tijdens een lopende check gaf X/EUR-fouten op Bybit (`switchVenue` wacht op de check).
+   - #32/#33 Bybit-website kiezen (`settings.bybitHost`: bybit.com/eu/nl; keys van Bybit EU werken alleen op api.bybit.eu). Bybit EU/NL heeft geen USDT (MiCA): daar USDC-paren (`quoteFor(venue, host)`); coins die er niet zijn worden overgeslagen.
+   - #34 "Bitvavo ↔ Bybit"-vergelijking (`src/venuecompare.js`, Learning). Uitkomst live: Bybit EU is een dunne markt (±1% van het Bitvavo-volume), correlatie 5m ±0,7–0,8, kenmerken verschoven → ❌ voor alle coins. Advies aan eigenaar: live alleen Bitvavo. #39: blok standaard ingeklapt.
+   - #35 instelling "Live kleiner kopen dan je eigen inzet" (`agentLiveSmallStart`): uit = nooit onder eigen inzet, ook geen halve inzet van de Risk Agent.
+   - #36 "Mijn stop-loss ook voor de AI-trader" (`risk.agentOwnStop`, standaard aan): strakste van eigen stop-loss en noodstop (`planStopPct` in safety.js), ook de stop bij de beurs schuift mee.
+   - #37 pauze na verliezen op rij instelbaar (`agentLossStreak` 0 = nooit, `agentPauseHours`).
+   - #38 limietorder onbekend (Bitvavo errorCode 240) → stand uit `fetchMyTrades`; netjes afsluiten (`manager.shutdown`, wacht max `SHUTDOWN_WAIT_MS` 8 s op lopende orders, geen nieuwe aankopen).
+   - #40 leerserver: gepromote/actieve versies altijd in `/registry` (vielen weg na 200 sessies → "Nog geen gepromote modelversies").
+   - #41 vrij saldo niet dubbel na een afgegane stop bij de beurs.
+15. Stand live (begin december): ±€ 47,72, resultaat −€ 3,05, winrate 32%. Eigenaar testte met koopdrempel −1,00 en stop-loss 2,5%, daglimiet uit, 10 open trades à € 10. Advies gegeven: drempel 0, eigen stop uit of ruimer, daglimiet aan, max 3–4 trades, of terug naar paper tot "Leert hij echt?" positief is. Verwachting per trade (+0,1–0,3%) is klein t.o.v. Bitvavo-fees (±0,5% rondreis).
+16. Promotie is erg streng (95% met correctie voor ±50 geteste recepten); er komt zelden een nieuw model. Voorstel (nog niet gedaan): langere eindtest en/of iets soepeler (90%); eerst een week kijken na #40.
+
 ## Failed attempts
 
 - Limietorders "niet gevuld" was eigenlijk ccxt die zonder operatorId elke order weigerde (opgelost).
@@ -97,10 +111,11 @@ De eigenaar handelt live (op eigen risico, met eigen inzet). Eerste echte trade 
 1. Bijwerken (alleen na merge, eigenaar doet het zelf):
    - VPS: `docker compose pull vetobot-trainer && docker compose up -d vetobot-trainer` (alleen als `trainer/` veranderde)
    - Thuisserver: `cd /opt/media-stack && docker compose pull vetobot && docker compose up -d vetobot`
-2. Bybit live: bij de eerste aankoop/verkoop screenshots laten sturen en controleren of de TP/SL-order bij Bybit staat en de uitvoering goed herkend wordt.
-3. Live volgen: `docker logs -t --since 2h vetobot 2>&1 | grep "AI-trader afgelopen"`; AI-chat "ik gebruik recept …, dat deze coin wel handelt" = PR #14 werkt. Bij de eerstvolgende aankoop: Posities → Live-veiligheid "actief bij Bitvavo".
-4. Niet-gefixte vondsten uit de bugcontrole (alleen op verzoek, elk eigen PR): limiet-verkoop als `createOrder` zelf een time-out geeft (dan market van alles); maker-fee niet ingecalculeerd bij limiet-koop met bijna het hele saldo; `#fillOf` met lege `average`/`price` geeft NaN-fee; `#agentExit` geeft `true` bij BUSY; `posMaxPct` in training neemt instapcandle mee (bot niet); `config.json` lezen-aanpassen-schrijven zonder lock; procesbrede foutmeldingen gaan naar alle gebruikers; `uncleanRestart` blijft voor het hele proces gezet; `manager.stop` wacht niet op een lopende tick.
-5. Resterende risico's uit de audit, alleen op verzoek, elk als eigen PR:
+2. Open voorstellen (alleen op verzoek): bij "aankoop onzeker" de gevonden coins automatisch als positie overnemen (zoals ICNT 30-11: 33,85 ICNT zonder positie); promotie-lat bijstellen (zie punt 16); dashboard-portefeuille vs vrij saldo controleren.
+3. Bybit live (als de eigenaar het ooit aanzet): bij de eerste aankoop/verkoop screenshots laten sturen en controleren of de TP/SL-order bij Bybit staat en de uitvoering goed herkend wordt.
+4. Live volgen: `docker logs -t --since 2h vetobot 2>&1 | grep "AI-trader afgelopen"`; AI-chat "ik gebruik recept …, dat deze coin wel handelt" = PR #14 werkt. Bij de eerstvolgende aankoop: Posities → Live-veiligheid "actief bij Bitvavo".
+5. Niet-gefixte vondsten uit de bugcontrole (alleen op verzoek, elk eigen PR): limiet-verkoop als `createOrder` zelf een time-out geeft (dan market van alles); maker-fee niet ingecalculeerd bij limiet-koop met bijna het hele saldo; `#fillOf` met lege `average`/`price` geeft NaN-fee; `#agentExit` geeft `true` bij BUSY; `posMaxPct` in training neemt instapcandle mee (bot niet); `config.json` lezen-aanpassen-schrijven zonder lock; procesbrede foutmeldingen gaan naar alle gebruikers; `uncleanRestart` blijft voor het hele proces gezet; `manager.stop` wacht niet op een lopende tick.
+6. Resterende risico's uit de audit, alleen op verzoek, elk als eigen PR:
    - verkoop met verloren antwoord pas zichtbaar bij de volgende saldocontrole (orders opzoeken);
    - correlatie binnen één eindtest: trade-rendementen met tijd bewaren, dan clusteren per dag of block-bootstrap;
    - proefperiode zakt ook bij een goed model in ±11–19% (overwegen: 0,95 of vergelijken met 0);
@@ -109,4 +124,4 @@ De eigenaar handelt live (op eigen risico, met eigen inzet). Eerste echte trade 
    - `agent_extra`: echte trades ook op recept filteren;
    - `#settleJournal`: slippage twee keer rekenen (labels 0,1 pp te optimistisch);
    - `cleanup_files` onder `publish_lock`; terugzetten atomair over bestanden heen.
-6. Bekende, bewuste eigenschappen (geen bug): in live kost een aankoop inzet + fee; de Risk Agent halveert de inzet zonder plan per marktfase (nooit onder € 5); met de kleinste live-start (€ 5) geen stop bij Bitvavo (onder het minimum).
+7. Bekende, bewuste eigenschappen (geen bug): in live kost een aankoop inzet + fee; de Risk Agent halveert de inzet zonder plan per marktfase (nooit onder € 5); met de kleinste live-start (€ 5) geen stop bij Bitvavo (onder het minimum).
