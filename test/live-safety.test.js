@@ -440,3 +440,11 @@ test('Live: na een verkoop (ook via de stop bij de beurs) klopt het vrije saldo 
   const real = (await ex.fetchBalance()).EUR.free;
   assert.ok(Math.abs(bot.liveBalance.eurFree - real) < 1e-6, `vrij saldo ${bot.liveBalance.eurFree} = Bitvavo ${real}`);
 });
+
+test('Live: na een aankoop klopt ook het totale euro-saldo (portefeuille = totaal + posities telt niet dubbel)', async () => {
+  const { bot, ex } = setupLive();
+  await buyTicks(bot, ex, () => bot.store.state.positions['BTC/EUR']);
+  const real = await ex.fetchBalance();
+  assert.ok(Math.abs(bot.liveBalance.eurTotal - real.EUR.total) < 0.2, `totaal ${bot.liveBalance.eurTotal} = Bitvavo ${real.EUR.total}`);
+  assert.ok(Math.abs(bot.liveBalance.eurFree - real.EUR.free) < 0.2, `vrij ${bot.liveBalance.eurFree} = Bitvavo ${real.EUR.free}`);
+});
