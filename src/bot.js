@@ -3243,7 +3243,10 @@ export class Bot {
       ? +(((pos.entryFeeEur ?? 0) + (fill.feeEur ?? 0)) / pos.costEur * 100 + Math.max(0, pos.entrySlipPct ?? 0) + Math.max(0, sellSlip ?? 0)).toFixed(4)
       : null;
     if (this.broker.mode === 'paper') this.store.state.balanceEur += fill.costEur;
-    else if (this.liveBalance) {
+    else if (this.liveBalance && !given) {
+      // Alleen bij een eigen verkoop optellen. Een stop-order bij de beurs (given) kan al afgegaan zijn vóór de
+      // laatste saldo-ophaling; dan zit de opbrengst al in het saldo en telde hij dubbel ("soms extra vrij").
+      // Het saldo wordt bij de volgende check toch opnieuw opgehaald.
       this.liveBalance.eurFree += fill.costEur;
       if (this.liveBalance.quote && Number.isFinite(fill.costQuote)) this.liveBalance.quoteFree += fill.costQuote;
     }
