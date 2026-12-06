@@ -12,6 +12,7 @@ import { MARKET_TF, RISK, LEARN, EXPLORE, explorationOutcome, rewardSummary, onl
 import { SAFETY, PUMP, planStopPct, exchangeStopPrice, pumpLevel, stopStatus, compareBalances, issueKey } from './safety.js';
 import path from 'node:path';
 import { Health, alertMessage } from './health.js';
+import { buildUniverse, CANDLE_FETCHES_PER_TICK, REVISIT_MS, UNIVERSE_REFRESH_MS, UNIVERSE_RETRY_MS } from './universe.js';
 import { EUR_RATE, venueOf, venueLabel, quoteFor, toVenuePair, liveAllowedOnVenue, venueAccord, checkAccordInput, ACCORD_VENUES, venueCostShift, venueCostPct } from './venue.js';
 
 // Bedragen en koersen in Nederlandse notatie voor meldingen (€ 81,31 / € 0,3455 / −€ 0,36).
@@ -294,6 +295,8 @@ export class Bot {
   #summary(errors) {
     const t = this.tickStats;
     const parts = [`${t.pairs} coin${t.pairs === 1 ? '' : 's'} bekeken`];
+    // Alle coins met genoeg volume: de rest had geen nieuwe candle of wacht op zijn beurt (candle-budget).
+    if (t.total != null && t.total > t.pairs) parts[0] += ` van ${t.total}${t.waiting ? ` (${t.waiting} wacht${t.waiting === 1 ? '' : 'en'} op hun beurt)` : ''}`;
     if (t.skippedFull) parts.push(`${t.skippedFull} signaal${t.skippedFull === 1 ? '' : 'en'} overgeslagen (alle posities bezet)`);
     if (!t.buySignals && !t.skippedFull) parts.push('geen koopsignaal, AI niet nodig');
     else {
@@ -323,13 +326,96 @@ export class Bot {
   }
 
   get pairs() {
-    if (!this.following) return this.settings.pairs;
+    // Alle coins met genoeg volume: de zelf samengestelde lijst (nog niet geladen of mislukt: je eigen lijst).
+    if (!this.following) return this.allCoins ? this.autoCoins?.pairs ?? this.settings.pairs : this.settings.pairs;
     // Volgen op een andere beurs: dezelfde coins, met de quote van je eigen beurs (SOL/EUR → SOL/USDT).
     return this.leader.venue === this.venue && (this.leader.quote ?? this.quote) === this.quote ? this.leader.pairs : [...new Set(this.leader.pairs.map((p) => this.venuePair(p)))];
   }
 
   get timeframe() {
     return this.following ? this.leader.timeframe : this.settings.timeframe;
+  }
+
+  // ---------- Alle coins met genoeg volume (zie universe.js) ----------
+  // Aan als de gebruiker het koos (een volger: als de leider het gebruikt, want dan volgt hij diens lijst).
+  get allCoins() {
+    if (this.following) return Boolean(this.leader?.allCoins);
+    return this.settings.coins?.mode === 'all';
+  }
+
+  // Stelt de lijst samen uit alle tickers van de beurs (één verzoek, hooguit eens per uur gedeeld door alle
+  // gebruikers; hier ook per bot een uur bewaard, zodat een andere drempel geen nieuw verzoek kost).
+  async #refreshCoins() {
+    if (this.following || !this.allCoins) return;
+    const sel = this.settings.coins;
+    const scope = `${this.venue}|${this.venueHost ?? ''}|${this.quote}`;
+    const now = Date.now();
+    const u = this.autoCoins;
+    if (u && u.scope === scope && u.minVolumeEur === sel.minVolumeEur && now < u.nextAt) return;
+    try {
+      let t = this.allTickers;
+      if (!t?.tickers || t.scope !== scope || now - t.at >= UNIVERSE_REFRESH_MS) {
+        if (t?.scope === scope && t.failedAt && now - t.failedAt < UNIVERSE_RETRY_MS) throw new Error(t.error);
+        try {
+          await this.ex.loadMarkets?.();
+          const tickers = typeof this.ex.fetchAllTickers === 'function' ? await this.ex.fetchAllTickers() : await this.ex.fetchTickers();
+          t = this.allTickers = { scope, at: now, tickers };
+        } catch (err) {
+          this.allTickers = { ...(t?.scope === scope ? t : {}), scope, failedAt: now, error: err.message };
+          throw err;
+        }
+      }
+      const rate = this.quote === 'EUR' ? 1 : await this.fx?.eurPerQuote?.();
+      if (!(rate > 0)) throw new Error(`geen ${this.quote}/EUR-koers om het volume in euro te rekenen`);
+      const r = buildUniverse({ markets: this.ex.markets, tickers: t.tickers, quote: this.quote, minVolumeEur: sel.minVolumeEur, eurPerQuote: rate });
+      const prev = u?.scope === scope && !u.fallback ? u.pairs.length : null;
+      this.autoCoins = { scope, minVolumeEur: sel.minVolumeEur, pairs: r.pairs, volumes: r.volumes, total: r.total, at: new Date(t.at).toISOString(),
+        nextAt: t.at + UNIVERSE_REFRESH_MS, error: null };
+      if (prev !== r.pairs.length) {
+        this.#event('info', null, `Alle coins met genoeg volume: ${r.pairs.length} coin${r.pairs.length === 1 ? '' : 's'} op ${this.venueLabel} met minstens ${fmtEur(sel.minVolumeEur)} handel per dag doen mee.`);
+      }
+    } catch (err) {
+      const keep = u && u.scope === scope ? u : null;
+      this.autoCoins = { ...(keep ?? { scope, pairs: this.settings.pairs, volumes: {}, total: null, at: null, fallback: true }),
+        minVolumeEur: sel.minVolumeEur, nextAt: now + UNIVERSE_RETRY_MS, error: String(err?.message ?? err).slice(0, 200) };
+      this.#event('warn', null, `Lijst "alle coins met genoeg volume" bijwerken mislukt: ${err.message}. ${keep && !keep.fallback ? 'De vorige lijst blijft gelden' : 'Zolang gebruik ik je eigen lijst'}; over 10 minuten opnieuw.`);
+    }
+  }
+
+  // Voor het dashboard: hoeveel en welke coins nu meedoen.
+  coinsStatus() {
+    const sel = this.settings.coins;
+    const u = this.allCoins && !this.following ? this.autoCoins : null;
+    const positions = Object.keys(this.store.state.positions);
+    const list = this.pairs;
+    return { mode: sel.mode, minVolumeEur: sel.minVolumeEur, active: this.allCoins, following: this.following,
+      count: list.length, pairs: list.map((p) => ({ pair: p, volumeEur: u?.volumes?.[p] ?? null })),
+      // Posities op coins die niet (meer) in de lijst staan: die worden ook bewaakt.
+      extraPositions: positions.filter((p) => !list.includes(p)),
+      at: u?.at ?? null, nextAt: u?.nextAt ? new Date(u.nextAt).toISOString() : null, error: u?.error ?? null, fallback: Boolean(u?.fallback) };
+  }
+
+  setCoins(values) {
+    return this.#exclusive(async () => {
+      const before = this.settings.coins;
+      this.settings.setCoins(values ?? {});
+      const sel = this.settings.coins;
+      if (before.mode === sel.mode && before.minVolumeEur === sel.minVolumeEur) return sel;
+      // Opnieuw samenstellen bij de volgende check (uit de bewaarde tickers: geen nieuw verzoek binnen het uur).
+      if (this.autoCoins) this.autoCoins = { ...this.autoCoins, nextAt: 0 };
+      this.coinServed = {};
+      this.#event('info', null, sel.mode === 'all'
+        ? `Coins: alle coins met genoeg volume (minstens ${fmtEur(sel.minVolumeEur)} per dag). De lijst wordt bij de volgende check samengesteld.`
+        : `Coins: je eigen lijst (${this.settings.pairs.join(', ')}).`);
+      return sel;
+    });
+  }
+
+  // Gesloten candles. Alle coins: uit de gedeelde cache die pas na een nieuwe candle opnieuw vraagt (zie universe.js);
+  // eigen lijst: precies zoals altijd.
+  #closed(pair, tf, limit = CANDLES_NEEDED) {
+    if (this.allCoins && typeof this.ex.fetchClosedOHLCV === 'function') return this.ex.fetchClosedOHLCV(pair, tf, limit);
+    return fetchClosedCandles(this.ex, pair, tf, limit);
   }
 
   get checkIntervalMinutes() {
@@ -682,7 +768,8 @@ export class Bot {
       signalen: { totaal: decisions.length, goedgekeurd: count('approved'), afgewezenDoorAi: count('vetoed'), geblokkeerd: count('blocked'),
         echtGekocht: opened, kopenMislukt: fails.length, redenKopenMislukt: failWhy.map(([why, n]) => `${n}× ${why}`) },
       aiRedenenAfwijzing: decisions.filter((d) => d.outcome === 'vetoed').slice(0, 5).map((d) => `${d.pair}: ${d.reason}`),
-      markt: this.pairs.map((p) => {
+      // Alle coins met genoeg volume: alleen de 30 grootste (anders wordt de vraag aan de AI te lang).
+      markt: (this.allCoins ? this.pairs.slice(0, 30) : this.pairs).map((p) => {
         const ps = this.pairStatus[p] ?? {};
         return { pair: p, price: ps.price ?? null, trend: ps.trend ?? null, rsi: ps.rsi != null ? +ps.rsi.toFixed(1) : null,
           change24Candles: ps.change24 != null ? +ps.change24.toFixed(2) : null };
@@ -1117,6 +1204,9 @@ export class Bot {
       this.agentTs = {};
       this.marketRegimes = {};
       this.lastArmTs = {};
+      this.autoCoins = null;
+      this.allTickers = null;
+      this.coinServed = {};
       this.liveBalance = null;
       this.lastError = null; // een fout van de vorige beurs hoort niet bij deze
       this.#event('warn', null, `Beurs gewisseld naar ${this.venueLabel}${next === 'bitvavo' ? '' : ` (${this.mode === 'live' ? 'live op eigen risico' : 'paper'}, paren in ${this.quote}, bedragen in euro)`}.${notice ? ` ${notice}` : ''}`);
@@ -1166,6 +1256,7 @@ export class Bot {
       // Directe bijsturing bijwerken met de nieuwste afgesloten trades (en gelabelde afgewezen kansen).
       this.learnCorr = onlineCorrection(this.#learningTrades(), LEARN, this.#labeledRejections());
       this.#agentNotice();
+      await this.#refreshCoins();
       // Gevolgde coins plus coins waarin nog een positie open staat, zodat een positie
       // altijd bewaakt blijft, ook als de coin uit de lijst is gehaald.
       // Met de AI-trader aan: ook de coins die hij zelf gekozen heeft (hij zoekt uit waar hij het best handelt).
@@ -1174,13 +1265,16 @@ export class Bot {
       const wanted = await this.#knownPairs([...new Set([...this.pairs, ...agentCoins])]);
       const pairs = [...new Set([...wanted, ...Object.keys(this.store.state.positions)])];
       const venueAtStart = this.venue;
-      await this.#prefetch(pairs);
+      // Alle coins: alleen de coins met nieuwe candles (binnen het candle-budget) plus de posities; de rest later.
+      const handle = this.allCoins ? await this.#prefetchAll(pairs) : (await this.#prefetch(pairs), null);
+      if (handle) Object.assign(this.tickStats, { total: pairs.length, waiting: handle.waiting });
       // Live: eerst de stand bij Bitvavo (saldo, stop-orders, zo nodig de saldocontrole), pas daarna de coins.
       // Zo beslist een aankoop nooit op een saldo of stop-stand van de vorige check.
       if (this.mode === 'live') errors += await this.#liveChecks();
       for (const pair of pairs) {
         // Tijdens deze check van beurs gewisseld: de rest van de lijst hoort bij de vorige beurs, niet afmaken.
         if (this.venue !== venueAtStart) break;
+        if (handle && !handle.pairs.has(pair) && !this.store.state.positions[pair]) continue;
         try {
           await this.#exclusive(() => this.#handlePair(pair));
         } catch (err) {
@@ -1404,6 +1498,78 @@ export class Bot {
     await Promise.all(Array.from({ length: Math.min(8, jobs.length) }, work));
   }
 
+  // Alle coins met genoeg volume: per check alleen wat nodig is. Per coin de candle-sleutels die deze check gebruikt
+  // (candle-tijd, marktfase 1h als die aan de beurt is, candle-tijden van de AI-trader of strategieën als daar een
+  // nieuwe candle kan zijn, plus BTC). Ontbreekt er iets in de cache, dan ophalen binnen het candle-budget
+  // (gedeeld door alle gebruikers); past het niet, dan wacht de coin op een volgende check (wie het langst wacht
+  // eerst). Een coin wordt beoordeeld als er iets nieuws in de cache staat, of minstens elke REVISIT_MS.
+  // Posities altijd. Geeft { pairs: Set, waiting }.
+  async #prefetchAll(pairs) {
+    const positions = this.store.state.positions;
+    const posPairs = pairs.filter((p) => positions[p]);
+    // Koersen alleen voor de posities (bewaken even snel als altijd); de andere coins beslissen op candles.
+    if (posPairs.length && typeof this.ex.fetchTickers === 'function') await this.ex.fetchTickers(posPairs).catch(() => {});
+    const freshAt = (q, tf, n) => this.ex.closedFreshAt(q, tf, n);
+    if (typeof this.ex.closedFreshAt !== 'function' || typeof this.ex.fetchClosedOHLCV !== 'function') return { pairs: new Set(pairs), waiting: 0 };
+    this.#step(`Candles van ${pairs.length} coins bijwerken`);
+    const need = CANDLES_NEEDED;
+    const strategy = this.strategy;
+    const main = strategy.agentMode && !this.following ? this.getAgent?.() : null;
+    const agentTfs = main ? [...new Set(agentParts(main).map((a) => a.timeframe).filter(Boolean))] : [];
+    const armTfs = !main && strategy.mlBandit && !this.following ? [...new Set(this.activeArms().map((a) => a.timeframe).filter(Boolean))] : [];
+    const tfMs = (tf) => (this.ex.parseTimeframe?.(tf) ?? 900) * 1000;
+    const now = Date.now();
+    const served = (this.coinServed ??= {});
+    const btc = this.btcPair;
+    const order = pairs.filter((p) => !positions[p]).sort((a, b) => (served[a] ?? 0) - (served[b] ?? 0));
+    const planned = new Set();
+    const jobs = [];
+    const chosen = [];
+    let left = Math.min(CANDLE_FETCHES_PER_TICK, this.ex.candleBudgetLeft?.() ?? CANDLE_FETCHES_PER_TICK);
+    let waiting = 0;
+    for (const p of order) {
+      const keys = [[p, this.timeframe]];
+      // Marktfase (1h): altijd meenemen; de cache vraagt pas opnieuw na een nieuwe 1h-candle, gespreid per coin.
+      if (main) keys.push([p, MARKET_TF]);
+      for (const tf of agentTfs) {
+        const seen = this.agentTs?.[`${p}|${tf}`];
+        if (!seen || now >= seen + 2 * tfMs(tf)) keys.push([p, tf], [btc, tf]);
+      }
+      for (const tf of armTfs) {
+        const seen = this.lastArmTs?.[`${p}|${tf}`];
+        if (!seen || now >= seen + 2 * tfMs(tf)) keys.push([p, tf], [btc, tf]);
+      }
+      const ats = keys.map(([q, tf]) => freshAt(q, tf, need));
+      const missing = [...new Set(keys.filter((_, i) => !ats[i]).map(([q, tf]) => `${q}|${tf}`))].filter((k) => !planned.has(k));
+      if (missing.length > left) {
+        waiting++;
+        continue;
+      }
+      left -= missing.length;
+      for (const k of missing) {
+        planned.add(k);
+        const i = k.lastIndexOf('|');
+        jobs.push([k.slice(0, i), k.slice(i + 1)]);
+      }
+      const changed = ats.some((at) => at && at > (served[p] ?? 0));
+      if (missing.length || changed || !served[p] || now - served[p] >= REVISIT_MS) chosen.push(p);
+    }
+    if (jobs.length) {
+      this.ex.takeCandleBudget?.(jobs.length);
+      const queue = [...jobs];
+      const work = async () => {
+        while (queue.length) {
+          const [q, tf] = queue.shift();
+          await this.ex.fetchClosedOHLCV(q, tf, need, { reserved: true }).catch(() => {});
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(8, jobs.length) }, work));
+    }
+    const doneAt = Date.now();
+    for (const p of chosen) served[p] = doneAt;
+    return { pairs: new Set([...chosen, ...posPairs]), waiting };
+  }
+
   async #handlePair(pair) {
     this.tickStats && this.tickStats.pairs++;
     const strategy = this.strategy;
@@ -1425,7 +1591,7 @@ export class Bot {
     }
 
     this.#step(`${pair}: candles ophalen`);
-    const candles = await fetchClosedCandles(this.ex, pair, timeframe, CANDLES_NEEDED);
+    const candles = await this.#closed(pair, timeframe, CANDLES_NEEDED);
     const lastCandleTs = candles.at(-1)?.[0];
     // Alleen een beschrijving van de markt (Markt nu, AI-controleur, dagboek); kopen beslissen de
     // AI-trader of de zelflerende strategieën.
@@ -1852,10 +2018,10 @@ export class Bot {
   }
 
   async #agentFeatures(pair, tf) {
-    const candles = await fetchClosedCandles(this.ex, pair, tf, CANDLES_NEEDED).catch(() => null);
+    const candles = await this.#closed(pair, tf, CANDLES_NEEDED).catch(() => null);
     const ts = candles?.at(-1)?.[0];
     if (!ts) return null;
-    const btc = pair === this.btcPair ? candles : await fetchClosedCandles(this.ex, this.btcPair, tf, CANDLES_NEEDED).catch(() => null);
+    const btc = pair === this.btcPair ? candles : await this.#closed(this.btcPair, tf, CANDLES_NEEDED).catch(() => null);
     const f = computeFeatures(candles, { btc, micro: this.getMicro?.(pair) });
     return f ? { f, ts, close: candles.at(-1)[4], volRegime: volRegimeOf(candles) } : null;
   }
@@ -1866,7 +2032,7 @@ export class Bot {
     this.marketRegimes ??= {};
     const c = this.marketRegimes[pair];
     if (c && Date.now() - c.at < 5 * 60000) return c.regime;
-    const candles = await fetchClosedCandles(this.ex, pair, MARKET_TF, CANDLES_NEEDED).catch(() => null);
+    const candles = await this.#closed(pair, MARKET_TF, CANDLES_NEEDED).catch(() => null);
     const f = candles?.length ? computeFeatures(candles, {}) : null;
     const regime = f ? regimeOf(f) : null;
     const score = f?.htfTrendPct != null && f?.atrPct ? f.htfTrendPct / f.atrPct : null;
@@ -2351,12 +2517,12 @@ export class Bot {
       const seen = this.lastArmTs[`${pair}|${tf}`];
       const tfMs = (this.ex.parseTimeframe?.(tf) ?? 300) * 1000;
       if (seen && Date.now() < seen + 2 * tfMs) continue;
-      const candles = await fetchClosedCandles(this.ex, pair, tf, CANDLES_NEEDED).catch(() => null);
+      const candles = await this.#closed(pair, tf, CANDLES_NEEDED).catch(() => null);
       const ts = candles?.at(-1)?.[0];
       if (!ts || this.lastArmTs[`${pair}|${tf}`] === ts) continue; // deze candle al bekeken
       this.lastArmTs[`${pair}|${tf}`] = ts;
       (this.lastArmClose ??= {})[`${pair}|${tf}`] = candles.at(-1)[4];
-      const btc = pair === this.btcPair ? candles : await fetchClosedCandles(this.ex, this.btcPair, tf, CANDLES_NEEDED).catch(() => null);
+      const btc = pair === this.btcPair ? candles : await this.#closed(this.btcPair, tf, CANDLES_NEEDED).catch(() => null);
       const f = computeFeatures(candles, { btc, micro: this.getMicro?.(pair) });
       if (!f) continue;
       evaluated++;
