@@ -60,6 +60,22 @@ def top_markets(n):
     return [r['market'].replace('-', '/') for r in eur[:n]]
 
 
+def volume_markets(min_eur, n, rows=None):
+    """EUR-markten met minstens min_eur handelsvolume (in euro) in de afgelopen 24 uur, de grootste eerst,
+    hooguit n (één verzoek voor alle markten). rows: voor tests een eigen ticker-lijst."""
+    rows = _get(f'{BITVAVO}/ticker/24h') if rows is None else rows
+    out = []
+    for r in rows:
+        try:
+            v = float(r.get('volumeQuote') or 0)
+        except (TypeError, ValueError):
+            continue
+        if str(r.get('market', '')).endswith('-EUR') and math.isfinite(v) and v >= min_eur:
+            out.append((v, r['market']))
+    out.sort(key=lambda x: (-x[0], x[1]))
+    return [m.replace('-', '/') for _, m in out[:max(0, int(n))]]
+
+
 def fetch_range(pair, timeframe, start, end):
     """Candles tussen start en end (ms), oud -> nieuw.
 

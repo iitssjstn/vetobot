@@ -271,6 +271,8 @@ export function createApp({ users, manager, log = console }) {
       pairs: bot.pairs,
       ownPairs: settings.pairs,
       maxPairs: MAX_PAIRS,
+      // Eigen lijst of alle coins met genoeg volume (hoeveel en welke doen nu mee).
+      coins: bot.coinsStatus(),
       timeframe: bot.timeframe,
       timeframes: TIMEFRAMES,
       ai: settings.ai,
@@ -613,6 +615,14 @@ export function createApp({ users, manager, log = console }) {
     return { ok: true, pairs: settings.pairs };
   }));
 
+  // Welke coins: eigen lijst (mode 'own') of alle coins met genoeg volume (mode 'all', minVolumeEur in euro per dag).
+  app.post('/api/settings/coins', wrap(async (req, { bot }) => {
+    notWhileFollowing(bot, 'de coinkeuze');
+    const sel = await bot.setCoins({ mode: req.body?.mode, minVolumeEur: req.body?.minVolumeEur });
+    log.info(`Coinkeuze gewijzigd door ${req.user.username}: ${JSON.stringify(sel)}`);
+    return { ok: true, coins: bot.coinsStatus() };
+  }));
+
   app.post('/api/settings/ai', wrap((req, { settings, secrets }) => {
     const body = req.body ?? {};
     settings.setAi(body);
@@ -682,11 +692,15 @@ export function createApp({ users, manager, log = console }) {
   }));
 
   // AI-trader: aan/uit, candle-tijden, noodstop, pauze.
-  app.post('/api/admin/trainer/agent', adminOnly, wrap(async (req, { bot }) => {
+  app.post('/api/admin/trainer/agent', adminOnly, wrap(async (req, { bot, settings }) => {
     const b = req.body ?? {};
     const agent = { enabled: Boolean(b.enabled), timeframes: Array.isArray(b.timeframes) ? b.timeframes.map(String) : [],
       safetyStopPct: Number(b.safetyStopPct) || 10, pauseMinutes: Number.isFinite(Number(b.pauseMinutes)) ? Number(b.pauseMinutes) : 1,
-      coinPool: b.coinPool === 'eigen' ? 'eigen' : 'top',
+      coinPool: ['eigen', 'volume'].includes(b.coinPool) ? b.coinPool : 'top',
+      // Alle coins met genoeg volume: dezelfde drempel als bij jouw coins (Instellingen → Coins), en hooguit zoveel
+      // coins per leerronde (de grootste op volume; geheugen en rekentijd op de leerserver).
+      minVolumeEur: settings?.coins?.minVolumeEur,
+      maxCoins: Number.isFinite(Number(b.maxCoins)) && Number(b.maxCoins) > 0 ? Math.round(Number(b.maxCoins)) : undefined,
       // Leeruren van de AI-trader ('0-7', '1,2,3'; leeg = doorlopend). De leerserver controleert.
       hours: typeof b.hours === 'string' ? b.hours.slice(0, 80) : '',
       // De portefeuille in de backtest rekent met evenveel open trades als de bot.
