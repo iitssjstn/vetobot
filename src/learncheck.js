@@ -191,7 +191,7 @@ export function checkVersions({ trainer, now = Date.now() }) {
     ? ` Al ${Math.round(staleDays)} dagen geen nieuwe versie: geen kandidaat was aantoonbaar beter (geen fout).` : '';
   if (prov.kind === 'untested') {
     return make('versions', 'bad', `De actieve versie ${name} is in gebruik zonder de statistische toets op de eindtest: ${prov.text}.${probTxt}`,
-      'Werk de leerserver bij; de volgende promotie gaat dan via de toets. Twijfel je, zet dan een getoetste versie terug bij Learning.');
+      'De toets kon toen niet (het vorige model had geen spreiding per eindtest). De proefperiode van 30 echte trades zet een slechte versie vanzelf terug; twijfel je, zet zelf een eerdere versie terug bij Learning. Na de update van de leerserver kan dit niet meer zonder duidelijk hogere score.');
   }
   if (prov.kind === 'first') {
     return make('versions', 'warn', `De actieve versie ${name} is het eerste model: er was niets om mee te vergelijken, dus nog geen bewijs dat een nieuwe versie beter is.${probTxt}${stale}`);

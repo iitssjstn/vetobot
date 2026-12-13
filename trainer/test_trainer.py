@@ -2255,6 +2255,19 @@ class StatGate(GateBase):
         return {'status': 'veelbelovend', 'order': order, 'ratio': ratio, 'tested': 2, 'testAvg': mean, 'testDrawdown': 4.0,
                 'testProfitFactor': 2.0, 'testMean': mean, 'testStd': std, 'testTrades': n}
 
+    def test_no_test_possible_higher_status_alone_is_not_enough(self):
+        # Het actieve model heeft geen spreiding per eindtest (oud): de toets kan niet. Een hogere status
+        # met een veel lagere score mocht vroeger toch door (v3920: score 4,25 tegen 31,90).
+        s = self.s
+        th = s.promote_thresholds()
+        old = {k: v for k, v in self.M(0.1, ratio=31.9, order=2).items() if k not in ('testMean', 'testStd', 'testTrades')}
+        new = self.M(0.3, ratio=4.25, order=3)
+        ok, why = s.promotion_gate(new, old, th)
+        self.assertFalse(ok, why)
+        self.assertIn('score', why)
+        ok, why = s.promotion_gate(self.M(0.3, ratio=40.0, order=3), old, th)
+        self.assertTrue(ok, why)
+
     def test_clearly_better_noise_and_selection_correction(self):
         s = self.s
         th = s.promote_thresholds()
