@@ -1456,7 +1456,10 @@ def promotion_gate(new, old, th, same=False, candidates=1):
         if stat is not None:
             if not stat[0]:
                 return False, stat[1]
-        elif new['order'] == old['order']:
+        else:
+            # De toets kan niet (bijv. het actieve model is van vóór de spreiding per eindtest). Vroeger was een
+            # hogere status dan genoeg, ook met een veel lagere score (v3920: score 4,25 tegen 31,90). Nu altijd
+            # ook een duidelijk hogere score eisen.
             a, b = new['ratio'], old['ratio']
             if a is None or (b is not None and (a <= b or a < b + abs(b) * gain)):
                 return False, f"score {_f(a)} is niet duidelijk hoger dan {_f(b)} (minstens {float(th['promoteMinGainPct']):g}% beter nodig)"
