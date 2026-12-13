@@ -88,7 +88,10 @@ DEFAULTS = {'timeframe': '5m', 'days': 60, 'targetPct': 3.0, 'stopPct': 2.0, 'ho
             'micro': {'enabled': True}, 'useMicro': False,
             # De AI-trader: leert zelf wanneer kopen en verkopen (zie agent.py). Draait doorlopend.
             'agent': {'enabled': True, 'timeframes': [], 'safetyStopPct': 10, 'pauseMinutes': 1, 'coinPool': 'top', 'maxOpen': 2,
-                      'hours': None, **PROMOTE_DEFAULTS},
+                      'hours': None,
+                      # coinPool 'volume' (alle coins met genoeg volume): EUR-coins met minstens minVolumeEur
+                      # handel per dag, hooguit maxCoins per ronde (de grootste op volume), zie agent_pairs.
+                      'minVolumeEur': 100_000, 'maxCoins': 60, **PROMOTE_DEFAULTS},
             # Andere beurzen (fase 3): Bybit-trades tellen apart mee en de actieve recepten worden ook op
             # koersen van Bybit getest (zie venues.py en venue_eval.py). Bitvavo verandert er niet door.
             'venues': {'bybit': dict(venues.DEFAULT_CFG)}}
@@ -193,6 +196,22 @@ def config():
     return cfg
 
 
+COIN_POOLS = ('top', 'eigen', 'volume')
+MIN_VOLUME_EUR = (1_000, 1_000_000_000)
+MAX_COINS = (5, 150)
+
+
+def _bounded(v, default, limits, label):
+    lo, hi = limits
+    try:
+        x = float(default if v in (None, '') else v)
+    except (TypeError, ValueError):
+        raise ValueError(f'{label} moet een getal zijn') from None
+    if not (math.isfinite(x) and lo <= x <= hi):
+        raise ValueError(f'{label} moet tussen {lo} en {hi} liggen')
+    return x
+
+
 def validate_search(s, current):
     s = {**current, **(s or {})}
     tfs = [str(t) for t in s.get('timeframes') or []]
@@ -274,7 +293,9 @@ def validate_config(body):
             raise ValueError('Noodstop moet tussen 2% en 30% liggen')
         cfg['agent'] = {'enabled': bool(a.get('enabled')), 'timeframes': tfs, 'safetyStopPct': stop,
                         'pauseMinutes': max(0, min(720, int(a.get('pauseMinutes') or 0))),
-                        'coinPool': 'eigen' if a.get('coinPool') == 'eigen' else 'top',
+                        'coinPool': a.get('coinPool') if a.get('coinPool') in COIN_POOLS else 'top',
+                        'minVolumeEur': int(_bounded(a.get('minVolumeEur'), DEFAULTS['agent']['minVolumeEur'], MIN_VOLUME_EUR, 'Minimaal dagvolume')),
+                        'maxCoins': int(_bounded(a.get('maxCoins'), DEFAULTS['agent']['maxCoins'], MAX_COINS, 'Maximaal aantal coins per ronde')),
                         # Zoveel trades tegelijk als de bot: daarmee rekent de portefeuille in de backtest.
                         'maxOpen': max(1, min(20, int(a.get('maxOpen') or 2))),
                         # Leeruren: alleen op deze uren leren (leeg = doorlopend). None = AGENT_HOURS uit de omgeving.
@@ -996,10 +1017,19 @@ def venue_live(venue):
 
 def agent_pairs(cfg):
     """Op welke coins hij leert: je eigen coins, of (standaard) ook de grootste coins van Bitvavo,
-    zodat hij zelf kan uitzoeken waar hij het best handelt."""
+    zodat hij zelf kan uitzoeken waar hij het best handelt. 'volume': alle EUR-coins met minstens
+    minVolumeEur handel per dag, de grootste eerst, hooguit maxCoins (rekentijd en geheugen op een kleine VPS)."""
     own = list(cfg.get('pairs') or [])
-    if cfg['agent'].get('coinPool') == 'eigen' and own:
+    a = cfg['agent']
+    if a.get('coinPool') == 'eigen' and own:
         return own
+    if a.get('coinPool') == 'volume':
+        try:
+            vol = trainer.volume_markets(float(a.get('minVolumeEur') or DEFAULTS['agent']['minVolumeEur']),
+                                         int(a.get('maxCoins') or DEFAULTS['agent']['maxCoins']))
+        except Exception:
+            vol = []
+        return vol or own
     try:
         top = trainer.top_markets(20)
     except Exception:

@@ -641,7 +641,8 @@
         <form class="panel-b" id="ag-form">
           <div class="fields">
             <div><label for="ag-on">Leren</label><select id="ag-on"><option value="1">Aan: doorlopend leren</option><option value="0">Uit</option></select></div>
-            <div><label for="ag-pool">Coins</label><select id="ag-pool"><option value="top">Zelf kiezen: mijn coins + de 20 grootste</option><option value="eigen">Alleen mijn coins</option></select></div>
+            <div><label for="ag-pool">Coins</label><select id="ag-pool"><option value="top">Zelf kiezen: mijn coins + de 20 grootste</option><option value="eigen">Alleen mijn coins</option><option value="volume">Alle coins met genoeg volume</option></select></div>
+            <div id="ag-maxcoins-wrap" hidden><label for="ag-maxcoins">Hooguit zoveel coins per leerronde</label><input id="ag-maxcoins" type="number" min="5" max="150" step="1" placeholder="60"></div>
             <div><label for="ag-stop">Noodstop (%)</label><input id="ag-stop" type="number" min="2" max="30" step="any"></div>
             <div><label for="ag-pause">Pauze tussen rondes (min)</label><input id="ag-pause" type="number" min="0" max="720" step="1"></div>
             <div><label for="ag-hours">Leeruren (leeg = doorlopend)</label><input id="ag-hours" type="text" placeholder="bijv. 0-7 of 1,2,3" autocomplete="off"></div>
@@ -956,6 +957,28 @@
       <div class="panel gap" id="coins">
         <div class="panel-h"><h2><svg class="i"><use href="#i-coins"/></svg>Coins</h2><span class="hint" id="coin-count"></span></div>
         <div class="panel-b">
+          <details class="explain">
+            <summary>Eigen lijst of alle coins? Uitleg (?)</summary>
+            <div class="body">
+              <p><b>Eigen lijst</b>: de bot kijkt alleen naar de coins die je hieronder aanvinkt (hooguit 100), plus de coins die de AI-trader zelf koos.</p>
+              <p><b>Alle coins met genoeg volume</b>: de bot maakt zelf de lijst. Hij neemt alle coins van de beurs (Bitvavo: alles in euro) waarin de afgelopen 24 uur minstens het bedrag hieronder verhandeld is. Elk uur kijkt hij opnieuw welke coins dat zijn. Coins met weinig handel laat hij weg: daar is het verschil tussen kopen en verkopen groot en zijn trades duurder.</p>
+              <p>Een coin waarin je een positie hebt, blijft altijd meedoen, ook als hij onder de grens zakt. De AI-trader koopt nog steeds alleen coins die in zijn recept staan; de rest bekijkt hij wel ("coin niet gekozen").</p>
+              <p>Met honderden coins vraagt de bot candles pas opnieuw op als er een nieuwe candle is, verdeeld over de tijd, zodat hij binnen de limieten van de beurs blijft. Daardoor ziet hij een nieuwe candle soms tot een paar minuten later. Je posities bewaakt hij even snel als altijd.</p>
+            </div>
+          </details>
+          <div class="fields">
+            <div><label for="coin-mode">Welke coins</label><select id="coin-mode"><option value="own">Eigen lijst (zelf kiezen)</option><option value="all">Alle coins met genoeg volume</option></select></div>
+            <div id="coin-minvol-wrap"><label for="coin-minvol">Minimaal dagvolume (€)</label><input id="coin-minvol" type="number" min="1000" max="1000000000" step="1000" placeholder="100000"></div>
+          </div>
+          <div class="row-actions">
+            <button class="btn primary" id="coin-mode-save" type="button">Keuze opslaan</button>
+            <span class="msg" id="coin-mode-msg"></span>
+          </div>
+          <details class="explain" id="coin-auto" hidden>
+            <summary id="coin-auto-sum">Coins die nu meedoen</summary>
+            <div class="body"><div class="chips" id="coin-auto-list" style="margin:0"></div><p class="muted" id="coin-auto-note" style="margin:10px 0 0"></p></div>
+          </details>
+          <h3 id="coin-own-h" style="font-size:14px;margin:16px 0 8px" hidden>Je eigen lijst <span class="muted" style="font-weight:400">(wordt gebruikt als je weer "Eigen lijst" kiest)</span></h3>
           <div class="chips" id="coin-chips"></div>
           <div class="coin-tools">
             <input id="coin-search" placeholder="Zoek coin, bijv. SOL of XRP" autocomplete="off">
@@ -1661,8 +1684,9 @@ function render() {
   if (isOn('settings')) {
     renderSettings();
     // Coinlijst (honderden rijen) alleen opnieuw opbouwen als de gekozen coins veranderd zijn.
-    const key = s.pairs.join(',');
-    if (!coinsDirty && key !== lastPairsKey) { lastPairsKey = key; selected = [...s.pairs]; renderChips(); renderCoinList(); }
+    const key = ownList(s).join(',');
+    if (!coinsDirty && key !== lastPairsKey) { lastPairsKey = key; selected = [...ownList(s)]; renderChips(); renderCoinList(); }
+    renderCoinMode();
   }
 }
 
@@ -2671,18 +2695,30 @@ function renderAgent(t, nl) {
     $('ag-stop').value = a.config?.safetyStopPct ?? 10;
     $('ag-pause').value = a.config?.pauseMinutes ?? 1;
     $('ag-hours').value = (a.hours ?? []).join(',');
-    $('ag-pool').value = a.config?.coinPool === 'eigen' ? 'eigen' : 'top';
+    $('ag-pool').value = ['eigen', 'volume'].includes(a.config?.coinPool) ? a.config.coinPool : 'top';
+    $('ag-maxcoins').value = a.config?.maxCoins ?? 60;
+    agPoolHelp();
     const tfs = a.config?.timeframes?.length ? a.config.timeframes : ['15m', '30m', '1h', '5m'];
     document.querySelectorAll('#ag-tfs input').forEach((el) => { el.checked = tfs.includes(el.value); });
   }
 }
-['ag-on', 'ag-stop', 'ag-pause', 'ag-pool', 'ag-hours'].forEach((id) => $(id).addEventListener('input', () => { agDirty = true; }));
+['ag-on', 'ag-stop', 'ag-pause', 'ag-pool', 'ag-hours', 'ag-maxcoins'].forEach((id) => $(id).addEventListener('input', () => { agDirty = true; }));
+// Alle coins met genoeg volume: dezelfde drempel als bij Instellingen → Coins; per leerronde hooguit zoveel coins
+// (de grootste op volume), omdat meer coins meer rekentijd en geheugen op de leerserver kosten.
+function agPoolHelp() {
+  const vol = $('ag-pool').value === 'volume';
+  $('ag-maxcoins-wrap').hidden = !vol;
+  const min = state?.coins?.minVolumeEur;
+  $('ag-maxcoins').title = vol ? `Coins met minstens € ${Number(min ?? 100000).toLocaleString('nl-NL')} handel per dag (zelfde grens als bij Instellingen → Coins), de grootste eerst. Meer coins = langere leerrondes en meer geheugen.` : '';
+}
+$('ag-pool').addEventListener('change', agPoolHelp);
 $('ag-tfs').addEventListener('change', () => { agDirty = true; });
 $('ag-form').onsubmit = async (e) => {
   e.preventDefault();
   const msg = (t2, c2) => { $('ag-msg').className = `msg ${c2 ?? ''}`; $('ag-msg').textContent = t2; };
   try {
     await api('api/admin/trainer/agent', { enabled: $('ag-on').value === '1', safetyStopPct: Number($('ag-stop').value), pauseMinutes: Number($('ag-pause').value), hours: $('ag-hours').value.trim(), coinPool: $('ag-pool').value,
+      ...($('ag-pool').value === 'volume' ? { maxCoins: Number($('ag-maxcoins').value) || 60 } : {}),
       timeframes: [...document.querySelectorAll('#ag-tfs input:checked')].map((el) => el.value) });
     agDirty = false;
     msg('Opgeslagen.', 'ok');
@@ -3572,12 +3608,54 @@ document.addEventListener('click', async (e) => {
 
 // ---------- Instellingen: coins ----------
 let markets = null, selected = [], coinsDirty = false;
+// De lijst die je zelf kiest. Met "alle coins" volgt de bot een zelf samengestelde lijst (state.pairs); je eigen
+// lijst blijft bewaard (state.ownPairs).
+function ownList(s) {
+  return (s?.coins?.active && !s.coins.following ? s.ownPairs : s?.pairs) ?? [];
+}
+// Keuze eigen lijst / alle coins, en welke coins nu meedoen (inklapbaar).
+let coinModeDirty = false;
+function renderCoinMode() {
+  const c = state?.coins;
+  if (!c) return;
+  if (!coinModeDirty && document.activeElement !== $('coin-mode') && document.activeElement !== $('coin-minvol')) {
+    $('coin-mode').value = c.mode;
+    $('coin-minvol').value = c.minVolumeEur;
+  }
+  const all = $('coin-mode').value === 'all';
+  $('coin-minvol-wrap').hidden = !all;
+  $('coin-own-h').hidden = !c.active;
+  const box = $('coin-auto');
+  box.hidden = !c.active;
+  if (!c.active) return;
+  const when = c.at ? new Date(c.at).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }) : null;
+  $('coin-auto-sum').textContent = c.following ? `${c.count} coins (van de leider)` : `${c.count} coins doen nu mee (minstens € ${Number(c.minVolumeEur).toLocaleString('nl-NL')} per dag)`;
+  const html = c.pairs.map(p => `<span class="chip" title="${p.volumeEur != null ? `€ ${compact(p.volumeEur)} in 24 uur` : ''}">${esc(p.pair.split('/')[0])}${p.volumeEur != null ? ` <span class="muted">€ ${compact(p.volumeEur)}</span>` : ''}</span>`).join('')
+    + c.extraPositions.map(p => `<span class="chip" title="Open positie: blijft bewaakt">${esc(p.split('/')[0])} <span class="muted">positie</span></span>`).join('');
+  if ($('coin-auto-list')._h !== html) { $('coin-auto-list')._h = html; $('coin-auto-list').innerHTML = html || '<span class="muted">Nog geen lijst.</span>'; }
+  $('coin-auto-note').textContent = c.error
+    ? `Bijwerken mislukt: ${c.error}. ${c.fallback ? 'Zolang gebruikt de bot je eigen lijst.' : 'De vorige lijst blijft gelden.'}`
+    : `${when ? `Samengesteld om ${when}; ` : ''}de bot kijkt elk uur opnieuw welke coins genoeg volume hebben.${c.extraPositions.length ? ' Coins met "positie" vallen onder de grens maar blijven bewaakt zolang je positie open is.' : ''}`;
+}
+$('coin-mode').onchange = () => { coinModeDirty = true; renderCoinMode(); };
+$('coin-minvol').oninput = () => { coinModeDirty = true; };
+$('coin-mode-save').onclick = async () => {
+  $('coin-mode-msg').className = 'msg'; $('coin-mode-msg').textContent = 'Opslaan…';
+  try {
+    const mode = $('coin-mode').value;
+    await api('api/settings/coins', { mode, ...(mode === 'all' ? { minVolumeEur: Number($('coin-minvol').value) } : {}) });
+    coinModeDirty = false;
+    $('coin-mode-msg').className = 'msg ok';
+    $('coin-mode-msg').textContent = mode === 'all' ? 'Opgeslagen. De lijst wordt bij de volgende check samengesteld.' : 'Opgeslagen. De bot volgt weer je eigen lijst.';
+    await load();
+  } catch (err) { $('coin-mode-msg').className = 'msg err'; $('coin-mode-msg').textContent = err.message; }
+};
 // Standaard op volume, hoogste eerst. Klik op een kolomkop om te sorteren, nog een keer om om te draaien.
 let coinSort = { key: 'volumeEur', dir: -1 };
 let lastPairsKey = null;
 async function loadMarkets() {
   coinsDirty = false;
-  selected = [...(state?.pairs ?? [])];
+  selected = [...ownList(state)];
   $('coin-msg').textContent = '';
   renderChips();
   if (markets) return renderCoinList();
@@ -3640,7 +3718,7 @@ $('coin-chips').addEventListener('click', (e) => { const b = e.target.closest('[
 $('coin-search').oninput = renderCoinList;
 $('coin-top10').onclick = () => { if (markets) { selected = markets.slice(0, 10).map(m => m.pair); coinsDirty = true; renderChips(); renderCoinList(); } };
 $('coin-clear').onclick = () => { selected = []; coinsDirty = true; renderChips(); renderCoinList(); };
-$('coin-reset').onclick = () => { selected = [...state.pairs]; coinsDirty = false; renderChips(); renderCoinList(); $('coin-msg').textContent = ''; };
+$('coin-reset').onclick = () => { selected = [...ownList(state)]; coinsDirty = false; renderChips(); renderCoinList(); $('coin-msg').textContent = ''; };
 $('coin-save').onclick = async () => {
   $('coin-msg').className = 'msg'; $('coin-msg').textContent = 'Opslaan…';
   try {

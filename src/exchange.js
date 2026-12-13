@@ -1,6 +1,7 @@
 import { fillBuy, fillSell } from './orderbook.js';
 import ccxt from 'ccxt';
 import { VENUES, venueOf, venueLabel, liveAllowedOnVenue } from './venue.js';
+import { closedExpiry, CANDLE_BUDGET_PER_MIN, UNIVERSE_REFRESH_MS } from './universe.js';
 
 // Wrapper rond ccxt voor Bitvavo. Marktdata is publiek en werkt zonder keys.
 // De keys komen uit de versleutelde SecretStore en worden bijgewerkt zodra je ze
@@ -63,11 +64,13 @@ export class SharedMarket {
 
   // Ruimt af en toe items op die al lang niet meer gebruikt zijn (bijv. coins die uit de lijst
   // zijn gehaald), zodat het geheugen niet blijft groeien. Candles kunnen groot zijn.
+  // Items met een eigen vervaltijd (exp: candles van "alle coins", de lijst met alle tickers) blijven tot 10 minuten
+  // na die vervaltijd staan.
   #sweep() {
     const now = Date.now();
     if (now - (this.lastSweep ?? 0) < 60000) return;
     this.lastSweep = now;
-    for (const [k, v] of this.cache) if (k !== 'markets' && now - v.at > 10 * 60000) this.cache.delete(k);
+    for (const [k, v] of this.cache) if (k !== 'markets' && now - Math.max(v.at, v.exp ?? 0) > 10 * 60000) this.cache.delete(k);
   }
 
   async #cached(key, ttlMs, fn) {
@@ -78,7 +81,8 @@ export class SharedMarket {
     const p = (async () => {
       try {
         const value = await fn();
-        this.cache.set(key, { at: Date.now(), value });
+        // exp alleen voor het opruimen (#sweep); of een item nog vers is bepaalt ttlMs van de vrager.
+        this.cache.set(key, { at: Date.now(), value, ...(ttlMs > 10 * 60000 ? { exp: Date.now() + ttlMs } : {}) });
         return value;
       } finally {
         this.inflight.delete(key);
@@ -113,6 +117,74 @@ export class SharedMarket {
     return this.#cached(`book:${pair}:${limit}`, 3000, () => this.ex.fetchOrderBook(pair, limit));
   }
 
+  // ---------- "Alle coins met genoeg volume" (zie universe.js) ----------
+  // Alle tickers van de beurs in één verzoek (Bitvavo: weight 25), hooguit eens per uur voor alle gebruikers samen.
+  fetchAllTickers() {
+    return this.#cached('alltickers', UNIVERSE_REFRESH_MS, () => this.ex.fetchTickers());
+  }
+
+  // Gesloten candles, bewaard tot er een nieuwe candle gesloten kan zijn (plus een vaste spreiding per coin, zodat
+  // honderden coins niet tegelijk vragen). Alleen gesloten candles: wat op het moment van ophalen nog liep valt weg,
+  // zodat een bewaarde lijst nooit een half gevulde candle als gesloten doorgeeft.
+  // reserved: dit verzoek telt al mee in het candle-budget (takeCandleBudget); anders telt het hier.
+  #closedKey(pair, tf, limit) {
+    return `closed:${pair}:${tf}:${limit}`;
+  }
+
+  // Ophaalmoment van bruikbare (nog niet verlopen) candles in de cache, of 0.
+  closedFreshAt(pair, tf, limit) {
+    const hit = this.cache.get(this.#closedKey(pair, tf, limit));
+    return hit && Date.now() < hit.exp ? hit.at : 0;
+  }
+
+  fetchClosedOHLCV(pair, tf, limit, { reserved = false } = {}) {
+    const key = this.#closedKey(pair, tf, limit);
+    this.#sweep();
+    const hit = this.cache.get(key);
+    if (hit && Date.now() < hit.exp) return Promise.resolve(hit.value);
+    if (this.inflight.has(key)) return this.inflight.get(key);
+    const p = (async () => {
+      try {
+        if (!reserved) this.#useBudget(1);
+        this.candleRequests = (this.candleRequests ?? 0) + 1;
+        const raw = await this.ex.fetchOHLCV(pair, tf, undefined, limit + 1);
+        const at = Date.now();
+        const tfMs = this.ex.parseTimeframe(tf) * 1000;
+        const value = (raw ?? []).filter((c) => c[0] + tfMs <= at);
+        this.cache.set(key, { at, exp: closedExpiry(pair, tf, tfMs, at, value), value });
+        return value;
+      } finally {
+        this.inflight.delete(key);
+      }
+    })();
+    this.inflight.set(key, p);
+    return p;
+  }
+
+  // Candle-budget: hooguit CANDLE_BUDGET_PER_MIN candle-verzoeken in elke 60 seconden (glijdend venster).
+  #budgetUsed() {
+    const now = Date.now();
+    this.budgetLog = (this.budgetLog ?? []).filter((t) => now - t < 60000);
+    return this.budgetLog.length;
+  }
+
+  #useBudget(n) {
+    this.#budgetUsed();
+    const now = Date.now();
+    for (let i = 0; i < n; i++) this.budgetLog.push(now);
+  }
+
+  candleBudgetLeft() {
+    return Math.max(0, (this.candleBudgetPerMin ?? CANDLE_BUDGET_PER_MIN) - this.#budgetUsed());
+  }
+
+  // Neemt hooguit n verzoeken uit het budget en geeft terug hoeveel er mochten.
+  takeCandleBudget(n) {
+    const k = Math.max(0, Math.min(Math.floor(n), this.candleBudgetLeft()));
+    this.#useBudget(k);
+    return k;
+  }
+
   async fetchTickers(pairs) {
     const out = {};
     const missing = [];
@@ -145,10 +217,13 @@ export function createSharedMarket(venue = 'bitvavo', host = null) {
 export function userExchange(sharedOrFn, privateEx) {
   const S = () => (typeof sharedOrFn === 'function' ? sharedOrFn() : sharedOrFn);
   const viaShared = new Set(['fetchOHLCV', 'fetchTicker', 'fetchTickers', 'fetchOrderBook', 'parseTimeframe']);
+  // Alleen voor "alle coins" (universe.js); ontbreken ze op de gedeelde verbinding, dan undefined.
+  const sharedOnly = new Set(['fetchAllTickers', 'fetchClosedOHLCV', 'closedFreshAt', 'takeCandleBudget', 'candleBudgetLeft']);
   return new Proxy(privateEx, {
     get(target, prop) {
       const shared = S();
       if (viaShared.has(prop)) return shared[prop].bind(shared);
+      if (sharedOnly.has(prop)) return typeof shared[prop] === 'function' ? shared[prop].bind(shared) : undefined;
       if (prop === 'markets') return shared.markets ?? target.markets;
       // Beide laden: de gedeelde voor marktlijsten, de eigen voor orders (afronding per markt).
       if (prop === 'loadMarkets') return async () => {

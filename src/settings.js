@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PUMP_DEFAULTS } from './safety.js';
 import { VENUES, venueOf, venueLabel, toVenuePair, quoteFor, liveAllowedOnVenue } from './venue.js';
+import { COIN_MODES, DEFAULT_MIN_VOLUME_EUR, MIN_VOLUME_LIMITS } from './universe.js';
 
 // Instellingen die je in het dashboard wijzigt: handelsmodus en AI-provider.
 // Opgeslagen in data/settings.json. Bij de eerste start komen de waarden uit
@@ -116,6 +117,13 @@ const RISK_LABELS = {
   pumpMinGapPct: 'Uitschieter: minimale ruimte onder de top',
 };
 
+// Opgeslagen coin-keuze netjes maken (onbekend of onzin: eigen lijst / standaarddrempel).
+function normalCoins(c) {
+  const v = Number(c?.minVolumeEur);
+  const [lo, hi] = MIN_VOLUME_LIMITS;
+  return { mode: COIN_MODES.includes(c?.mode) ? c.mode : 'own', minVolumeEur: Number.isFinite(v) && v >= lo && v <= hi ? Math.round(v) : DEFAULT_MIN_VOLUME_EUR };
+}
+
 function validated(values, limits, integers) {
   const next = {};
   for (const [key, [min, max]] of Object.entries(limits)) {
@@ -184,6 +192,25 @@ export class Settings {
     if (saved.venuePairs && typeof saved.venuePairs === 'object') this.data.venuePairs = saved.venuePairs;
     if (BYBIT_HOSTS.includes(saved.bybitHost)) this.data.bybitHost = saved.bybitHost;
     if (saved.venueLive && typeof saved.venueLive === 'object') this.data.venueLive = saved.venueLive;
+    // Welke coins: alleen opslaan als de gebruiker het ooit koos (oud settings.json: "Eigen lijst", ongewijzigd).
+    if (saved.coins && typeof saved.coins === 'object') this.data.coins = normalCoins(saved.coins);
+  }
+
+  // ---------- Welke coins: eigen lijst of alle coins met genoeg volume (zie universe.js) ----------
+  // { mode: 'own' | 'all', minVolumeEur }. Zonder keuze: eigen lijst, drempel € 100.000.
+  get coins() {
+    return this.data.coins ?? { mode: 'own', minVolumeEur: DEFAULT_MIN_VOLUME_EUR };
+  }
+
+  setCoins({ mode, minVolumeEur } = {}) {
+    const cur = this.coins;
+    const m = mode ?? cur.mode;
+    if (!COIN_MODES.includes(m)) throw new Error(`Onbekende keuze voor de coins "${m}"`);
+    const v = minVolumeEur === undefined || minVolumeEur === '' ? cur.minVolumeEur : Number(minVolumeEur);
+    const [lo, hi] = MIN_VOLUME_LIMITS;
+    if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`Minimaal dagvolume moet tussen € ${lo.toLocaleString('nl-NL')} en € ${hi.toLocaleString('nl-NL')} liggen`);
+    this.data.coins = { mode: m, minVolumeEur: Math.round(v) };
+    this.#save();
   }
 
   // ---------- Live op eigen risico per beurs (Bybit) ----------
