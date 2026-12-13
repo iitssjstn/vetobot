@@ -27,11 +27,12 @@ De eigenaar handelt live (op eigen risico, met eigen inzet). Eerste echte trade 
 
 ## Staat van de code
 
-- `main` = `d5b26ec` "Merge pull request #41 from iitssjstn/claude/live-balance-refresh" (bevat PR #4 t/m #41).
+- `main` = `0d2df8b` "Merge pull request #45 from iitssjstn/claude/promote-no-test" (bevat PR #4 t/m #45).
 - GitHub: de MCP-GitHub-tools zijn niet meer beschikbaar; PR's maken/mergen gaat met `gh api` (REST), bv. `gh api repos/iitssjstn/vetobot/pulls -f title=… -f head=… -f base=main -F body=@bestand` en `gh api -X PUT repos/iitssjstn/vetobot/pulls/N/merge -f merge_method=merge`.
 - CI draait `npm test` en **alle** Python-tests; images worden alleen gebouwd bij een push naar `main`. Sinds PR #18 stopt een nieuwere build een oudere (`concurrency`), anders kon een oude build `latest` overschrijven.
 - De eigenaar werkt zelf bij na elke merge (thuisserver; VPS als `trainer/` veranderde). Hij handelt live op Bitvavo; Bybit EU alleen paper. Na elke update van de bot zet hij de recepten opnieuw live (Trainer → Live, bulkknop).
-- Tests op `main`: `npm test` 401/401; `cd trainer && python -m unittest discover -p "test*.py"` 167 OK.
+- Tests op `main`: `npm test` 412/412; `cd trainer && python -m unittest discover -p "test*.py"` 172 OK.
+- Nieuwe cloud-container: `node_modules` en `scikit-learn` ontbreken soms. Er is geen `package-lock.json`, dus `npm install --no-save` (niet `npm ci`) en `pip install scikit-learn` voordat je tests draait.
 - Eigenaar werkt via Termius (mobiel) op de thuisserver (`/opt/media-stack`). Claude Code draait daar niet (CPU zonder AVX: "Illegal instruction").
 
 ## Active files
@@ -95,6 +96,12 @@ De eigenaar handelt live (op eigen risico, met eigen inzet). Eerste echte trade 
 15. Stand live (begin december): ±€ 47,72, resultaat −€ 3,05, winrate 32%. Eigenaar testte met koopdrempel −1,00 en stop-loss 2,5%, daglimiet uit, 10 open trades à € 10. Advies gegeven: drempel 0, eigen stop uit of ruimer, daglimiet aan, max 3–4 trades, of terug naar paper tot "Leert hij echt?" positief is. Verwachting per trade (+0,1–0,3%) is klein t.o.v. Bitvavo-fees (±0,5% rondreis).
 16. Promotie is erg streng (95% met correctie voor ±50 geteste recepten); er komt zelden een nieuw model. Voorstel (nog niet gedaan): langere eindtest en/of iets soepeler (90%); eerst een week kijken na #40.
 
+17. Na PR #41 (allemaal gemerged):
+   - #43 portefeuille (live) = `liveBalance.eurTotal` + posities; bij kopen/verkopen werd alleen `eurFree` bijgewerkt, waardoor aankopen dubbel telden tot de volgende saldo-ophaling. Nu ook `eurTotal`.
+   - #44 Coins: "Alle coins met genoeg volume" (`settings.coins`, standaard € 100.000 dagvolume, `src/universe.js`; één `fetchTickers` per uur gedeeld; candles alleen bij een nieuwe gesloten candle, budget 400 verzoeken/min, gemeten ± 84/min gemiddeld bij 300 coins). Leerserver: `agent.coinPool: 'volume'`, max `agent.maxCoins` 60 per ronde.
+   - #45 promotie: kon `stat_test` niet (actief model zonder spreiding per eindtest), dan was een hogere status genoeg, ook met veel lagere score (v3920: 4,25 tegen 31,90). Nu ook dan een duidelijk hogere score nodig. "Leert hij echt?" check 3 toonde terecht ❌; v3920 blijft tot de proef hem terugzet of de eigenaar een eerdere versie kiest.
+18. Eigenaar: BTC zakte ±17% (begin december), vandaar veel verlies; koopdrempel-bijstelling op 0 gezet. Voorgesteld maar niet gebouwd: crashrem (niet kopen als BTC > X% daalt in 24 u / Y% in 1 u).
+
 ## Failed attempts
 
 - Limietorders "niet gevuld" was eigenlijk ccxt die zonder operatorId elke order weigerde (opgelost).
@@ -111,7 +118,7 @@ De eigenaar handelt live (op eigen risico, met eigen inzet). Eerste echte trade 
 1. Bijwerken (alleen na merge, eigenaar doet het zelf):
    - VPS: `docker compose pull vetobot-trainer && docker compose up -d vetobot-trainer` (alleen als `trainer/` veranderde)
    - Thuisserver: `cd /opt/media-stack && docker compose pull vetobot && docker compose up -d vetobot`
-2. Open voorstellen (alleen op verzoek): bij "aankoop onzeker" de gevonden coins automatisch als positie overnemen (zoals ICNT 30-11: 33,85 ICNT zonder positie); promotie-lat bijstellen (zie punt 16); dashboard-portefeuille vs vrij saldo controleren.
+2. Open voorstellen (alleen op verzoek): crashrem (punt 18); bij "aankoop onzeker" de gevonden coins automatisch als positie overnemen (zoals ICNT 30-11: 33,85 ICNT zonder positie); promotie-lat bijstellen (zie punt 16); analyse van het live verlies per verkoopreden (commando in de chat gegeven, uitvoer nog niet ontvangen).
 3. Bybit live (als de eigenaar het ooit aanzet): bij de eerste aankoop/verkoop screenshots laten sturen en controleren of de TP/SL-order bij Bybit staat en de uitvoering goed herkend wordt.
 4. Live volgen: `docker logs -t --since 2h vetobot 2>&1 | grep "AI-trader afgelopen"`; AI-chat "ik gebruik recept …, dat deze coin wel handelt" = PR #14 werkt. Bij de eerstvolgende aankoop: Posities → Live-veiligheid "actief bij Bitvavo".
 5. Niet-gefixte vondsten uit de bugcontrole (alleen op verzoek, elk eigen PR): limiet-verkoop als `createOrder` zelf een time-out geeft (dan market van alles); maker-fee niet ingecalculeerd bij limiet-koop met bijna het hele saldo; `#fillOf` met lege `average`/`price` geeft NaN-fee; `#agentExit` geeft `true` bij BUSY; `posMaxPct` in training neemt instapcandle mee (bot niet); `config.json` lezen-aanpassen-schrijven zonder lock; procesbrede foutmeldingen gaan naar alle gebruikers; `uncleanRestart` blijft voor het hele proces gezet; `manager.stop` wacht niet op een lopende tick.
