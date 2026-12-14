@@ -413,3 +413,27 @@ test('bot: AI-trader schrijft eens per uur een samenvatting in het log', () => {
   assert.match(none, /geen enkele candle beoordeeld/);
   assert.equal(bot.activity[0].level, 'warn');
 });
+
+test('bot: coin die de beurs weigert (errorCode 205) of niet (meer) kent → overgeslagen, geen fout van de check', async () => {
+  const { bot, ex } = setupBot();
+  const ccxt = (await import('ccxt')).default;
+  // GNS staat in de markten maar Bitvavo weigert hem (bijv. net geschrapt); XYZ bestaat niet meer.
+  ex.markets['GNS/EUR'] = { symbol: 'GNS/EUR', base: 'GNS', quote: 'EUR', spot: true, active: true };
+  ex.markets['OLD/EUR'] = { symbol: 'OLD/EUR', base: 'OLD', quote: 'EUR', spot: true, active: false };
+  bot.settings.data.pairs = ['BTC/EUR', 'GNS/EUR', 'XYZ/EUR', 'OLD/EUR'];
+  const orig = ex.fetchOHLCV.bind(ex);
+  let gnsCalls = 0;
+  ex.fetchOHLCV = async (p, ...a) => {
+    if (p === 'GNS/EUR') { gnsCalls++; throw new ccxt.BadRequest('bitvavo {"errorCode":205,"error":"market parameter is invalid."}'); }
+    if (p === 'XYZ/EUR' || p === 'OLD/EUR') throw new Error(`niet opgevraagd mogen worden: ${p}`);
+    return orig(p, ...a);
+  };
+  await bot.tick();
+  assert.equal(bot.health.s.consecutiveTickErrors, 0, 'geen fout van de check');
+  assert.equal(bot.lastError, null);
+  assert.ok(bot.activity.some((e) => /niet op Bitvavo.*XYZ\/EUR/.test(e.message) && /OLD\/EUR/.test(e.message)), 'onbekende en niet-actieve coins gemeld');
+  assert.ok(bot.activity.some((e) => e.pair === 'GNS/EUR' && /ongeldige markt/.test(e.message)));
+  const before = gnsCalls;
+  await bot.tick();
+  assert.equal(gnsCalls, before, 'GNS 6 uur overgeslagen');
+});

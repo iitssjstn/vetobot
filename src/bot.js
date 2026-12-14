@@ -64,6 +64,11 @@ export function sellableStake(stopPct, minEur = LIVE_MIN_STAKE_EUR) {
   return Math.ceil((min * 1.03) / (1 - stop / 100) * 100) / 100;
 }
 
+// De beurs weigert de markt zelf (bestaat niet, geschrapt, gepauzeerd): Bitvavo errorCode 205 "market parameter is invalid".
+const BAD_PAIR_MS = 6 * 3600000;
+export const invalidMarket = (err) => err?.name === "BadSymbol" || err?.constructor?.name === "BadSymbol"
+  || /errorCode"?\s*:\s*205\b[^}]*market|market parameter is invalid|does not have market symbol/i.test(String(err?.message ?? err ?? ''));
+
 export class Bot {
   // brokers en stores: { paper, live }. De actieve modus komt uit settings en
   // kan via het dashboard gewisseld worden (zie switchMode).
@@ -1262,7 +1267,10 @@ export class Bot {
       // Met de AI-trader aan: ook de coins die hij zelf gekozen heeft (hij zoekt uit waar hij het best handelt).
       const agentCoins = this.strategy.agentMode && !this.following ? allAgentCoins(this.getAgent?.()) : [];
       // Niet-Bitvavo: coins die op deze beurs (website) niet bestaan overslaan, met één melding (zie #knownPairs).
-      const wanted = await this.#knownPairs([...new Set([...this.pairs, ...agentCoins])]);
+      // Ook coins die de beurs net weigerde als ongeldige markt (bijv. geschrapt) een tijd overslaan.
+      const now = Date.now();
+      const wanted = (await this.#knownPairs([...new Set([...this.pairs, ...agentCoins])]))
+        .filter((p) => !(this.badPairs?.[p] > now));
       const pairs = [...new Set([...wanted, ...Object.keys(this.store.state.positions)])];
       const venueAtStart = this.venue;
       // Alle coins: alleen de coins met nieuwe candles (binnen het candle-budget) plus de posities; de rest later.
@@ -1278,6 +1286,15 @@ export class Bot {
         try {
           await this.#exclusive(() => this.#handlePair(pair));
         } catch (err) {
+          // De beurs kent deze markt niet (meer), bijv. geschrapt of gepauzeerd (Bitvavo errorCode 205): geen
+          // positie, dan 6 uur overslaan met één melding, en niet als fout van de check tellen (anders steeds
+          // "Checks geven steeds fouten" / kritiek door één coin).
+          if (!this.store.state.positions[pair] && invalidMarket(err)) {
+            (this.badPairs ??= {})[pair] = Date.now() + BAD_PAIR_MS;
+            this.#event('warn', pair, `${this.venueLabel} weigert deze coin als ongeldige markt (${err.message}); 6 uur overgeslagen`);
+            this.pairStatus[pair] = { ...this.pairStatus[pair], at: new Date().toISOString(), error: `overgeslagen: ongeldige markt bij ${this.venueLabel}` };
+            continue;
+          }
           errors++;
           firstError ??= `${pair}: ${err.message}`;
           if (isNetworkError(err)) this.health.exchangeFailed(err);
@@ -1438,7 +1455,7 @@ export class Bot {
   // geven. Eén melding in het activiteitenlog per coin (per beurs en website). Posities vallen hier buiten: die
   // blijven altijd bewaakt. Markten (nog) onbekend: de lijst zoals hij is. Bitvavo: precies zoals altijd.
   async #knownPairs(list) {
-    if (this.venue === 'bitvavo' || !list.length) return list;
+    if (!list.length) return list;
     try {
       await this.ex.loadMarkets?.();
     } catch {
@@ -1446,7 +1463,9 @@ export class Bot {
     }
     const markets = this.ex.markets;
     if (!markets || !Object.keys(markets).length) return list;
-    const missing = list.filter((p) => !markets[p]);
+    // Bitvavo: alleen markten die echt niet (meer) bestaan of niet actief zijn; de rest zoals altijd.
+    const known = (p) => markets[p] && markets[p].active !== false;
+    const missing = list.filter((p) => !known(p));
     if (!missing.length) return list;
     const scope = `${this.venue}|${this.venueHost ?? ''}`;
     if (this.missingPairs?.scope !== scope) this.missingPairs = { scope, seen: new Set() };
@@ -1456,7 +1475,7 @@ export class Bot {
       const site = this.venueHost ? ` (${this.venueHost})` : '';
       this.#event('warn', null, `${fresh.length === 1 ? 'Deze coin bestaat' : 'Deze coins bestaan'} niet op ${this.venueLabel}${site} (paren in ${this.quote}) en ${fresh.length === 1 ? 'wordt' : 'worden'} overgeslagen: ${fresh.join(', ')}.`);
     }
-    return list.filter((p) => markets[p]);
+    return list.filter(known);
   }
 
   async #prefetch(pairs) {
