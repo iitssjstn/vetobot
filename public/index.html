@@ -1195,7 +1195,7 @@ const $ = (id) => document.getElementById(id);
 
 // Blokken die na elke check opnieuw worden opgebouwd, met invulvelden erin. Wat je daar al typte (verliesgrens,
 // "EIGEN RISICO", wachtwoord, vinkjes) blijft staan, en de cursor blijft in het veld waar je zat.
-const KEEP_INPUTS = new Set(['dash-summary', 'ag-body', 'ag-live', 'ln-history', 'coin-list']);
+const KEEP_INPUTS = new Set(['dash-summary', 'ag-body', 'ag-live', 'ln-history', 'ln-models', 'coin-list']);
 const fieldKey = (f) => f.id ? `#${f.id}` : `${f.tagName}|${f.type}|${[...f.attributes].filter((a) => a.name.startsWith('data-') && a.name !== 'data-edited').map((a) => `${a.name}=${a.value}`).join('|')}`;
 document.addEventListener('input', (e) => { if (e.target?.matches?.('input,select,textarea')) e.target.dataset.edited = '1'; }, true);
 document.addEventListener('change', (e) => { if (e.target?.matches?.('input,select,textarea')) e.target.dataset.edited = '1'; }, true);
@@ -3145,7 +3145,10 @@ function renderLearning() {
         ['Trades', (v) => `<span class="num">${n(m(v).trades)}</span>`, 'r'],
         ['Gem. winst / verlies', (v) => `${pc(m(v).avgWinPct)} / ${pc(m(v).avgLossPct)}`, 'r'],
         ['Per marktomstandigheid', regimes],
-      ], 'Nog geen gepromote modelversies.', 'target')}</div>`;
+        // Terugzetten ook hier: in de trainingsgeschiedenis (laatste 60 rondes) staan de gekozen versies vaak niet meer.
+        ['', (v) => d.isAdmin && v.hasSnapshot && !v.active ? `<button class="btn sm" type="button" data-ln-rollback="${v.version}">Terugzetten</button>` : ''],
+      ], 'Nog geen gepromote modelversies.', 'target')}</div>`
+      + (d.isAdmin ? '<div class="row-actions"><input id="ln-pass-models" type="password" placeholder="Je wachtwoord (voor terugzetten)" autocomplete="current-password" style="max-width:260px"></div>' : '');
 
   if (regOk) practiceRender(versions, nl, pc);
   else { $('ln-pv').hidden = true; $('ln-practice').innerHTML = '<p class="muted" style="margin:0">Niet beschikbaar.</p>'; }
@@ -3237,7 +3240,7 @@ document.addEventListener('click', async (e) => {
   try {
     if (rb) {
       if (!confirm(`Modelversie v${rb.dataset.lnRollback} terugzetten en vastzetten?`)) return;
-      await api('api/admin/learning/rollback', { version: Number(rb.dataset.lnRollback), password: $('ln-pass')?.value ?? '' });
+      await api('api/admin/learning/rollback', { version: Number(rb.dataset.lnRollback), password: $('ln-pass-models')?.value || $('ln-pass')?.value || '' });
       msg(`v${rb.dataset.lnRollback} teruggezet en vastgezet.`, 'ok');
     } else {
       await api('api/admin/learning/unpin', {});
