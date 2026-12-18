@@ -3148,7 +3148,7 @@ function renderLearning() {
         // Terugzetten ook hier: in de trainingsgeschiedenis (laatste 60 rondes) staan de gekozen versies vaak niet meer.
         ['', (v) => d.isAdmin && v.hasSnapshot && !v.active ? `<button class="btn sm" type="button" data-ln-rollback="${v.version}">Terugzetten</button>` : ''],
       ], 'Nog geen gepromote modelversies.', 'target')}</div>`
-      + (d.isAdmin ? '<div class="row-actions"><input id="ln-pass-models" type="password" placeholder="Je wachtwoord (voor terugzetten)" autocomplete="current-password" style="max-width:260px"></div>' : '');
+;
 
   if (regOk) practiceRender(versions, nl, pc);
   else { $('ln-pv').hidden = true; $('ln-practice').innerHTML = '<p class="muted" style="margin:0">Niet beschikbaar.</p>'; }
@@ -3174,7 +3174,7 @@ function renderLearning() {
         ['Vergeleken', (v) => `<span style="font-size:12.5px">${delta(v)}</span>`],
         ['', (v) => d.isAdmin && v.hasSnapshot && !v.active ? `<button class="btn sm" type="button" data-ln-rollback="${v.version}">Terugzetten</button>` : ''],
       ], 'Nog geen leerrondes geregistreerd.', 'history')}</div>
-      ${d.isAdmin ? '<div class="row-actions"><input id="ln-pass" type="password" placeholder="Je wachtwoord (voor terugzetten)" autocomplete="current-password" style="max-width:260px"><span class="msg" id="ln-act-msg"></span></div><div class="help">Terugzetten zet het gepubliceerde model terug naar die versie en zet het vast. Dat geldt voor paper en voor de recepten die jij live toestond; een recept dat te riskant is geworden, kan niet terug.</div>' : ''}`;
+      ${d.isAdmin ? '<div class="row-actions"><span class="msg" id="ln-act-msg"></span></div><div class="help">Terugzetten zet het gepubliceerde model terug naar die versie en zet het vast. Dat geldt voor paper en voor de recepten die jij live toestond; een recept dat te riskant is geworden, kan niet terug.</div>' : ''}`;
 
   // 4. Beslissingsanalyse uit het dagboek.
   $('ln-dec-hint').textContent = j.enabled ? `${d.mode} · ${d.days} dagen` : '';
@@ -3239,9 +3239,17 @@ document.addEventListener('click', async (e) => {
   const msg = (t, c) => { const m = $('ln-act-msg') ?? $('ln-msg'); if (m) { m.className = `msg ${c ?? ''}`; m.textContent = t; } };
   try {
     if (rb) {
-      if (!confirm(`Modelversie v${rb.dataset.lnRollback} terugzetten en vastzetten?`)) return;
-      await api('api/admin/learning/rollback', { version: Number(rb.dataset.lnRollback), password: $('ln-pass-models')?.value || $('ln-pass')?.value || '' });
-      msg(`v${rb.dataset.lnRollback} teruggezet en vastgezet.`, 'ok');
+      // Venster met wachtwoord: een fout (bijv. verkeerd wachtwoord) staat dan direct in beeld, niet onderaan de pagina.
+      const v = Number(rb.dataset.lnRollback);
+      const done = await ask({
+        title: `Modelversie v${v} terugzetten`,
+        sub: 'De AI-trader gebruikt dan weer deze versie, en hij wordt vastgezet: nieuwe leerrondes worden nog getest, maar niet meer automatisch in gebruik genomen tot je het vastzetten opheft.',
+        confirmText: 'Terugzetten', password: true,
+        action: (password) => api('api/admin/learning/rollback', { version: v, password }),
+      });
+      if (!done) return;
+      msg(`v${v} teruggezet en vastgezet.`, 'ok');
+      toast(`v${v} teruggezet en vastgezet`);
     } else {
       await api('api/admin/learning/unpin', {});
       msg('Vastzetten opgeheven.', 'ok');
