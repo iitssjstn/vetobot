@@ -308,7 +308,8 @@ export class Journal {
       const at = toMs(d.at) ?? Date.now();
       const kind = KINDS.includes(d.kind) ? d.kind : 'rules';
       const outcome = OUTCOMES.includes(d.outcome) ? d.outcome : 'rejected';
-      const stage = STAGES.includes(d.stage) ? d.stage : 'error';
+      const nearMiss = kind === 'agent' && d.mode === 'paper' && outcome === 'rejected' && process.env.VETOBOT_ADAPTIVE === '1';
+      const stage = STAGES.includes(d.stage) && (d.stage !== 'drempel' || nearMiss) ? d.stage : 'error';
       const ai = d.ai ?? null;
       // Alles wordt hier meteen naar tekst omgezet: wat er later met de objecten gebeurt, verandert de beslissing niet.
       const r = db.prepare(`INSERT INTO decisions (at, mode, pair, timeframe, price, kind, outcome, stage, reason, features, indicators, book, ai, rule,
