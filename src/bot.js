@@ -1,3 +1,4 @@
+import { marketBlock } from './marketguard.js';
 import { marketIndicators } from './indicators.js';
 import { computeFeatures, predict, predictRaw, contributions, explain, positionFeatures, FEATURE_INFO, formatFeature, CANDLES_NEEDED, regimeOf, REGIME_LABEL } from './mlmodel.js';
 import { askVetoChain, askExitChain, testChain, listModels, writeSummaryChain } from './ai.js';
@@ -1741,9 +1742,13 @@ export class Bot {
         buyersShare: book.buyersShare != null ? +book.buyersShare.toFixed(3) : null, depthBidEur: Math.round(book.depthBidEur), depthAskEur: Math.round(book.depthAskEur) };
     }
     // Live nooit blind kopen: kan het orderboek niet bekeken worden, dan niet kopen. Paper blijft zoals het was.
-    const thin = !book && this.broker.mode === 'live'
+    let thin = !book && this.broker.mode === 'live'
       ? `Orderboek niet beschikbaar: in live koop ik niet blind${bookError ? ` (${bookError.message})` : ''}`
       : bookProblem(book, { maxSpreadPct: risk.maxSpreadPct ?? 0, maxBookCostPct: risk.maxBookCostPct ?? 0 });
+    if (!thin && result.indicators?.agent && process.env.VETOBOT_MARKET_GUARD === '1') {
+      thin = await marketBlock({ pair, btc: this.btcPair, eth: this.venuePair('ETH/EUR'), book,
+        open: Object.keys(this.store.state.positions), fetch: p => this.#closed(p, '1h', 50) });
+    }
     if (thin) {
       if (this.tickStats) this.tickStats.blocked++;
       this.store.addDecision({ pair, signal: 'buy', outcome: 'blocked', reason: thin, indicators: result.indicators });
@@ -2091,6 +2096,7 @@ export class Bot {
   async #agentSignal(pair, main) {
     const regime = await this.#marketRegime(pair);
     const choice = chooseForRegime(main, regime);
+    if (process.env.VETOBOT_MARKET_GUARD === '1' && choice.why === 'pauze') choice.agent = null;
     this.agentChoice ??= {};
     this.agentChoice[pair] = { regime, recipe: choice.agent?.recipeKey ?? null, why: choice.why };
     const pc = (v) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(2).replace('.', ',')}%`;
@@ -2108,7 +2114,7 @@ export class Bot {
             : `Ik gebruik het hoofdrecept ${choice.agent.recipeKey ?? ''}: voor deze marktfase is nog te weinig bewijs.`,
       !choice.agent ? 'reject' : null),
     ];
-    if (!choice.agent && this.#exploring(main)) return this.#agentBuy(pair, main, regime, choice, talk, { explore: 'pauze' });
+    if (!choice.agent && process.env.VETOBOT_MARKET_GUARD !== '1' && this.#exploring(main)) return this.#agentBuy(pair, main, regime, choice, talk, { explore: 'pauze' });
     if (!choice.agent) {
       const reason = `Strategy Agent: in een ${REGIME_LABEL[regime] ?? regime} handel ik niet, daar deed geen recept het beter dan de markt`;
       (this.agentReason ??= {})[pair] = reason;
