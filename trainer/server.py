@@ -300,6 +300,14 @@ def validate_config(body):
                         'maxOpen': max(1, min(20, int(a.get('maxOpen') or 2))),
                         # Leeruren: alleen op deze uren leren (leeg = doorlopend). None = AGENT_HOURS uit de omgeving.
                         'hours': parse_hours(a['hours']) if a.get('hours') not in (None, '') else (None if a.get('hours') is None else [])}
+        for flag in ('efficient', 'parallel'):
+            if not isinstance(a.get(flag, False), bool):
+                raise ValueError('Ongeldige schakelaar voor experiment')
+            cfg['agent'][flag] = a.get(flag, False)
+        interval = a.get('labEvery', 0)
+        if type(interval) is not int or interval not in (0, 1, 5, 10, 25):
+            raise ValueError('Ongeldige frequentie voor de speeltuin')
+        cfg['agent']['labEvery'] = interval
         for k, (lo, hi) in PROMOTE_LIMITS.items():
             v = float(a.get(k) if a.get(k) is not None else PROMOTE_DEFAULTS[k])
             if not lo <= v <= hi:
@@ -851,6 +859,7 @@ def load_agents():
         write_json('agents.json', d)
         log('AI-trader: nieuwe manier van meten; oude receptresultaten staan in agents-archief.json, de recepten beginnen opnieuw.')
     return {'version': AGENTS_VERSION, 'recipes': d.get('recipes') or {}, 'published': d.get('published') if d.get('recipes') else None,
+            **{k: d.get(k, 0) for k in ('duplicates', 'pruned', 'vpsRuns')},
             'live': d.get('live') or {}, 'round': d.get('round', 0), 'since': d.get('since') or datetime.now().isoformat(timespec='seconds')}
 
 
@@ -1111,6 +1120,8 @@ def retest_rule(cfg, trades=None):
             times.setdefault(t['recipe'], []).append(ts)
 
     def ok(entry, now):
+        if a.get('efficient') and entry and entry.get('retryAt', 0) > now:
+            return False
         last = agent_search.last_test_ts(entry)
         if not last:
             return True
@@ -1164,6 +1175,12 @@ def round_config(cfg):
             'agent': {k: cfg['agent'].get(k) for k in ('safetyStopPct', 'maxOpen')}}
 
 
+def experiment_config(cfg, data, recipe):
+    entry = data['recipes'].get(agent_search.key_of(recipe))
+    return {'efficient': cfg['agent'].get('efficient', False), 'firstTrial': not entry,
+            'previousInput': (entry or {}).get('inputId')}
+
+
 HELPER_PROTOCOL = 1
 helpers = {}            # naam -> wat de helper doet en deed (alleen in het geheugen)
 
@@ -1194,7 +1211,7 @@ def helper_claim(body):
     h['busy'] = {'id': job_id, 'recipe': agent_search.key_of(recipe), 'since': datetime.now().isoformat(timespec='seconds')}
     think(f"Helper {name} traint nu: {agent_mod.recipe_text(recipe)}. Waarom: {WHY_RECIPE.get(why, why)}", kind='doing')
     return {'job': {'id': job_id, 'recipe': recipe, 'why': why, 'protocol': HELPER_PROTOCOL, 'agentsVersion': AGENTS_VERSION,
-                    'cfg': round_config(cfg), 'pairs': agent_pairs(cfg),
+                    'cfg': {**round_config(cfg), **experiment_config(cfg, data, recipe)}, 'pairs': agent_pairs(cfg),
                     'extra': [list(x) for x in agent_extra(recipe['timeframe'], agent_search.key_of(recipe))], 'seed': data.get('round', 0) + 1}}
 
 
@@ -1321,7 +1338,10 @@ def agent_round():
             try:
                 def prog(phase, done, total, text):
                     state['agentProgress'] = {**state['agentProgress'], 'done': done, 'total': total, 'text': text}
-                agent, report = agent_mod.train_agent({**cfg, **round_config(cfg), 'featureCache': os.path.join(DATA, 'features')},
+                interval = cfg['agent'].get('labEvery', 0)
+                options = experiment_config(cfg, data, recipe)
+                options['runLab'] = bool(interval and data.get('vpsRuns', 0) % interval == 0)
+                agent, report = agent_mod.train_agent({**cfg, **round_config(cfg), **options, 'featureCache': os.path.join(DATA, 'features')},
                                                       recipe, fetch, pairs, log=log, progress=prog,
                                                       extra=agent_extra(recipe['timeframe'], agent_search.key_of(recipe)), seed=data.get('round', 0) + 1)
             finally:
@@ -1607,7 +1627,7 @@ def forward_choice(active, version, board, data, cfg, cooling, th):
         if job.get('retryAfter', 0) > now:
             return None, 'vooruittoets zonder promotie'
     candidates = {}
-    limit = 3 if os.getenv('VETOBOT_PARALLEL') == '1' else 1
+    limit = 3 if os.getenv('VETOBOT_PARALLEL') == '1' or cfg['agent'].get('parallel') else 1
     for e in board:
         key = e['key']
         if key in cooling or agent_search.status(e) not in ('betrouwbaar', 'veelbelovend'):
@@ -1698,11 +1718,25 @@ def _finish_round(recipe, agent, report, by):
     # Eerst de proef van het actieve model (kan terugzetten, dus vóór het lezen van agents.json).
     _safe(_check_probation, 'proefperiode controleren')
     data = load_agents()
-    data['round'] = data.get('round', 0) + 1
     key = agent_search.key_of(recipe)
+    if report.get('duplicate') and not agent and key in data['recipes']:
+        data['recipes'][key]['retryAt'] = time.time() + agent_mod.TF_MIN[recipe['timeframe']] * 60
+        data['duplicates'] = data.get('duplicates', 0) + 1
+        write_json('agents.json', data)
+        return 'kept', 'Zelfde invoer, geen extra bewijs'
+    if by == 'VPS':
+        data['vpsRuns'] = data.get('vpsRuns', 0) + 1
+        lab_report = report.pop('lab', None)
+        if lab_report:
+            _safe(lambda: write_json('lab.json', dict(lab_report, recipe=key, at=int(time.time()*1000))), 'speeltuin')
+    if report.get('pruned'):
+        data['pruned'] = data.get('pruned', 0) + 1
+    data['round'] = data.get('round', 0) + 1
     report['at'] = datetime.now().isoformat(timespec='seconds')
     before = copy.deepcopy(data['recipes'].get(key))
     entry = agent_search.add_round(data['recipes'], recipe, report)
+    entry['inputId'] = report.get('inputId')
+    entry.pop('retryAt', None)
     os.makedirs(path('agents'), exist_ok=True)
     old_file = read_json(agent_file(key), None) if agent else None
     if agent:
@@ -2783,7 +2817,11 @@ def agent_info():
         last = e['rounds'][-1] if e.get('rounds') else {}
         board.append({'key': e['key'], 'recipe': e['recipe'], 'text': agent_mod.recipe_text(e['recipe']), 'status': agent_search.status(e),
                       'score': agent_search.score(e), 'byRegime': agent_search.regime_score(e), 'last': last, 'live': data.get('live', {}).get(e['key'])})
-    return {'enabled': cfg['agent']['enabled'], 'config': cfg['agent'], 'busy': state.get('agentBusy', False),
+    import lab
+    return {'lab': read_json('lab.json', {}), 'losses': lab.losses(load_agent_trades()),
+            'duplicates': data.get('duplicates', 0), 'pruned': data.get('pruned', 0),
+            'parallelEnv': os.getenv('VETOBOT_PARALLEL') == '1', 'labSupported': True,
+            'enabled': cfg['agent']['enabled'], 'config': cfg['agent'], 'busy': state.get('agentBusy', False),
             'progress': state.get('agentProgress') if state.get('agentBusy') else None, 'nextAt': state.get('nextAgentAt'),
             # Sinds wanneer hij wacht op nieuwe data (alle recepten kort geleden getest), en de laatste beslissing.
             'waitingSince': state.get('agentWaiting'), 'lastDecision': state.get('lastDecision'),

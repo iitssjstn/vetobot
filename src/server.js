@@ -694,7 +694,11 @@ export function createApp({ users, manager, log = console }) {
   // AI-trader: aan/uit, candle-tijden, noodstop, pauze.
   app.post('/api/admin/trainer/agent', adminOnly, wrap(async (req, { bot, settings }) => {
     const b = req.body ?? {};
-    const agent = { enabled: Boolean(b.enabled), timeframes: Array.isArray(b.timeframes) ? b.timeframes.map(String) : [],
+    const agent = {
+      ...(typeof b.efficient === 'boolean' ? { efficient: b.efficient } : {}),
+      ...(typeof b.parallel === 'boolean' ? { parallel: b.parallel } : {}),
+      ...([0,1,5,10,25].includes(b.labEvery) ? { labEvery: b.labEvery } : {}),
+      enabled: Boolean(b.enabled), timeframes: Array.isArray(b.timeframes) ? b.timeframes.map(String) : [],
       safetyStopPct: Number(b.safetyStopPct) || 10, pauseMinutes: Number.isFinite(Number(b.pauseMinutes)) ? Number(b.pauseMinutes) : 1,
       coinPool: ['eigen', 'volume'].includes(b.coinPool) ? b.coinPool : 'top',
       // Alle coins met genoeg volume: dezelfde drempel als bij jouw coins (Instellingen → Coins), en hooguit zoveel

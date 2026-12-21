@@ -21,6 +21,8 @@ Modellen: HistGradientBoostingRegressor (snel, werkt zonder GPU), geëxporteerd 
 JSON-bomen die de bot in JavaScript uitrekent.
 """
 import math
+import hashlib
+import json
 import random
 import time
 
@@ -666,6 +668,17 @@ def _fold(markets, a, b, H, rnd, recipe, fit_kw, pol, cost, safety, extra, regim
             mk.split = sp
 
 
+def input_id(markets, recipe, safety, slots, extra, folds):
+    """Hetzelfde recept op dezelfde invoer levert geen onafhankelijk nieuw bewijs."""
+    digest = hashlib.sha256()
+    digest.update(json.dumps([FEATURES, recipe, safety, slots, extra, folds], sort_keys=True).encode())
+    for m in markets:
+        digest.update(json.dumps([m.pair, m.cost, len(m.c)]).encode())
+        digest.update(np.asarray(m.c, dtype='<f8').tobytes())
+        digest.update(np.asarray(m.X, dtype='<f8').tobytes())
+    return digest.hexdigest()
+
+
 def train_agent(cfg, recipe, fetch, pairs, log=print, progress=None, extra=None, seed=1):
     """Train een AI-trader volgens een recept (candle-tijd, maximale duur, modelgrootte, hoe ver
     vooruitkijken). Kiest zelf de koopdrempel én de coins (op de validatie), en test daarna eerlijk.
@@ -708,6 +721,14 @@ def train_agent(cfg, recipe, fetch, pairs, log=print, progress=None, extra=None,
     # Leren, validatie en eindtest voor alle coins op dezelfde kalendertijd (geen lek via een coin
     # met minder geschiedenis).
     _time_split(markets, H)
+    val_start = min(int(mk.c[min(mk.split[1][0], len(mk.c) - 1)][0]) for mk in markets)
+    extra_all = extra or []
+    extra = _before(extra_all, val_start)
+    if cfg.get('efficient'):
+        fingerprint = input_id(markets, recipe, safety, slots, extra or [], cfg.get('folds', True))
+        if fingerprint == cfg.get('previousInput'):
+            return None, {**base, 'duplicate': True, 'reason': 'De trainingsdata zijn ongewijzigd'}
+        base['inputId'] = fingerprint
     step('agent', 1, 5, f'AI-trader {tf}: leren wanneer verkopen')
     exit_model, exit_med = learn_exit(markets, H, rnd, lambda k: step('agent', 1, 5, f"AI-trader {tf}: verkopen leren, stap {k + 1}/{recipe['look']}"),
                                       iters=recipe['look'], fit_kw=fit_kw, pol=pol)
@@ -716,9 +737,6 @@ def train_agent(cfg, recipe, fetch, pairs, log=print, progress=None, extra=None,
     step('agent', 2, 5, f'AI-trader {tf}: leren wanneer kopen')
     # Echte trades van de bot alleen als ze vóór de validatie liggen: anders lekt de eindtest
     # (die altijd de nieuwste periode is) in het leren.
-    val_start = min(int(mk.c[min(mk.split[1][0], len(mk.c) - 1)][0]) for mk in markets)
-    extra_all = extra or []
-    extra = _before(extra_all, val_start)
     entry_model, entry_med = learn_entry(markets, exit_model, exit_med, H, cost, safety, extra=extra, fit_kw=fit_kw, pol=pol)
     if entry_model is None:
         return None, {**base, 'reason': 'Te weinig voorbeelden om kopen te leren'}
@@ -737,6 +755,19 @@ def train_agent(cfg, recipe, fetch, pairs, log=print, progress=None, extra=None,
     # Alleen de moeite waard als het recept op de gewone validatie al winst maakt; anders valt het
     # toch af en sparen we de rekentijd voor het volgende recept.
     promising = any(v['trades'] >= max(10, len(markets) * 2) and v['totalPct'] > 0 for v in vals.values())
+    if cfg.get('runLab'):
+        step('agent', 3, 5, 'Speeltuin: modellen per marktfase en fictieve portefeuilles')
+        try:
+            import lab
+            base['lab'] = lab.evaluate(markets, regimes, slots)
+        except Exception as exc:
+            log(f'Speeltuin overgeslagen: {exc}')
+            base['lab'] = {'reason': 'Onderzoek afgebroken wegens ongeldige of ontbrekende gegevens'}
+    # Alleen bij nieuwe recepten. Zonder winstgevende drempel zijn er geen extra
+    # folds en kan de eindtest de afwijzing onmogelijk meer veranderen.
+    if cfg.get('efficient') and cfg.get('firstTrial') and not promising:
+        return None, {**base, 'pruned': True, 'seconds': round(time.time()-started),
+                      'reason': 'Geen winstgevende drempel met genoeg trades op validatie'}
     for k, (fa, fb) in enumerate(FOLDS if promising and cfg.get('folds', True) else ()):
         step('agent', 3, 5, f'AI-trader {tf}: eerdere periode {k + 1}/{len(FOLDS)} leren en testen')
         fv = _fold(markets, fa, fb, H, random.Random(seed * 1000 + k), recipe, fit_kw, pol, cost, safety, extra_all, regimes, slots)
