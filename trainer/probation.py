@@ -119,3 +119,25 @@ def practice(by_recipe, windows, expected=None):
         series.append({'at': t['at'], 'cumPct': round(cum, 4), 'mode': t['mode']})
     return {'trades': n, 'avgPct': total / n if n else None, 'sumPct': round(total, 4), 'expectedPct': expected,
             'byMode': by_mode, 'series': downsample(series)}
+
+
+def drift_window(rows, need, conf, now, index):
+    """Eén blok van minstens 14 afgesloten UTC-handelsdagen. Elke dag telt één keer."""
+    import math
+    days = {}
+    for t in rows:
+        day = int(t['close']//86400)
+        if day < now//86400 and t['close'] >= t['open'] and math.isfinite(t['pct']):
+            days.setdefault(day, []).append(t['pct'])
+    daily, n = [], 0
+    for day in sorted(days):
+        values = days[day]
+        daily.append(sum(values)/len(values))
+        n += len(values)
+        if n >= need and len(daily) >= 14:
+            # Som van alle toegestane foutkansen per versie is hoogstens 1-conf.
+            level = 1 - (1-max(.95, conf))/((index+1)*(index+2))
+            avg, _, upper = stats.mean_upper(daily, level)
+            return dict(end=(day+1)*86400, trades=n, avgPct=avg, upperPct=upper,
+                        days=len(daily), failed=upper < 0, index=index+1)
+    return None

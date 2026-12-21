@@ -1,0 +1,27 @@
+name: Offline tests
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Bot (Node)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npm test
+
+      # Trainer (Python)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy scikit-learn
+      # Alle Python-tests (test_trainer, test_regression, test_learning_data, ...), niet alleen test_trainer.
+      - run: python -m unittest discover -v -p "test*.py"
+        working-directory: trainer

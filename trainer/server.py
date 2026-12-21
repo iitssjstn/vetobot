@@ -1586,7 +1586,7 @@ def _safe(fn, what, default=None):
 
 
 def forward_choice(active, version, board, data, cfg, cooling, th):
-    """Eén vast paar per periode. Een helper mag de kandidaat niet tussentijds verwisselen."""
+    """Vaste uitdagers per periode. Een helper mag de kandidaat niet tussentijds verwisselen."""
     import forward
     job = read_json('forward.json', {})
     now = int(time.time()*1000)
@@ -1600,12 +1600,14 @@ def forward_choice(active, version, board, data, cfg, cooling, th):
                 frozen = read_json('forward-models.json', {})
                 if frozen.get('id') != job['id']:
                     return None, 'ongeldige vooruittoets'
-                model = frozen['challenger']
+                model = [frozen['challenger'], *frozen.get('others', [])][job.get('winner', 0)]
                 if model['meta']['trainedAt'] == job['trainedAt']:
                     write_json(agent_file(key), model)
                     return chosen, 'gepaarde vooruittoets geslaagd: ' + job['until']
         if job.get('retryAfter', 0) > now:
             return None, 'vooruittoets zonder promotie'
+    candidates = {}
+    limit = 3 if os.getenv('VETOBOT_PARALLEL') == '1' else 1
     for e in board:
         key = e['key']
         if key in cooling or agent_search.status(e) not in ('betrouwbaar', 'veelbelovend'):
@@ -1618,6 +1620,12 @@ def forward_choice(active, version, board, data, cfg, cooling, th):
             continue
         if key == active.get('recipeKey') and meta['trainedAt'] == active['meta'].get('trainedAt'):
             continue
+        candidates[key] = candidate
+        if len(candidates) >= limit:
+            break
+    if candidates:
+        key, candidate = next(iter(candidates.items()))
+        meta = candidate['meta']
         costs, _, default = cost_table(cfg, mode='live')
         start = (now//forward.DAY+1)*forward.DAY
         end = start+forward.DAYS*forward.DAY
@@ -1632,7 +1640,10 @@ def forward_choice(active, version, board, data, cfg, cooling, th):
         job = dict(active=version, championAt=active['meta']['trainedAt'], key=key, trainedAt=meta['trainedAt'], start=start, end=end,
                    until=time.strftime('%Y-%m-%d UTC', time.gmtime(end/1000)), status='waiting',
                    settings=settings, id=secrets.token_hex(12))
-        write_json('forward-models.json', dict(id=job['id'], champion=active, challenger=candidate))
+        job['keys'] = list(candidates)
+        job['settings']['confidence'] = 1-(1-settings['confidence'])/len(candidates)
+        write_json('forward-models.json', dict(id=job['id'], champion=active, challenger=candidate,
+                                               others=list(candidates.values())[1:]))
         write_json('forward.json', job)
         return None, 'vooruittoets gestart tot ' + job['until']
     return None, 'nog geen kandidaat voor vooruittoets'
@@ -1652,9 +1663,20 @@ def forward_work():
     try:
         if models.get('id') != job['id']:
             raise ValueError('vaste modellen ontbreken')
-        a, b = [forward.replay(models[k], fetch, job['start'], job['settings'])
-                for k in ('champion', 'challenger')]
-        result = forward.compare(a, b, job['settings'])
+        keys = job.get('keys', [job.get('key')])
+        challengers = [models['challenger'], *models.get('others', [])]
+        if len(keys) != len(challengers):
+            raise ValueError('onvolledige groep uitdagers')
+        a = forward.replay(models['champion'], fetch, job['start'], job['settings'])
+        results = []
+        for candidate in challengers:
+            b = forward.replay(candidate, fetch, job['start'], job['settings'])
+            results.append(forward.compare(a, b, job['settings']))
+        winner = max(range(len(results)), key=lambda i: (results[i]['passed'], results[i]['lowerDelta']))
+        result = results[winner]
+        job.update(winner=winner, key=keys[winner], trainedAt=challengers[winner]['meta']['trainedAt'],
+                   comparisons=[dict(key=k, passed=r['passed'], lowerDelta=r['lowerDelta'])
+                                for k,r in zip(keys, results)])
         job.update(status='passed' if result['passed'] else 'failed', result=result,
                    retryAfter=now+forward.DAY, error=None)
     except Exception as exc:
@@ -2144,7 +2166,9 @@ def _check_probation(now=None):
         return None
     rec = reg.get(act)
     p = (rec or {}).get('probation')
-    if not p or p.get('status') != 'proef':
+    drift = bool(p and p.get('status') == 'geslaagd' and p.get('trainedAt') and p.get('mode') == 'live'
+                 and os.getenv('VETOBOT_DRIFT') == '1')
+    if not drift and (not p or p.get('status') != 'proef'):
         return None
     th = promote_thresholds()
     need, conf = int(th['probationTrades']), float(th['probationConfidence'])
@@ -2152,6 +2176,10 @@ def _check_probation(now=None):
     since = probation_mod.ts_of(p.get('since'))
     key = p.get('recipeKey')
     trained = p.get('trainedAt')
+    if drift:
+        since = (p.get('drift') or {}).get('end') or probation_mod.ts_of(p.get('decidedAt'))
+        if not since:
+            return None
     feedback = load_agent_trades()
     if trained:
         feedback = [t for t in feedback if t.get('version') == trained and t.get('recipe') == key
@@ -2162,7 +2190,18 @@ def _check_probation(now=None):
         if feedback:
             p = {**p, 'mode': mode}
     rows = probation_mod.trades_in(probation_mod.real_trades(feedback), key, since or 0)
-    ev = probation_mod.evaluate([t['pct'] for t in rows], p.get('expectedPct'), need, conf, since, now)
+    if drift:
+        window = probation_mod.drift_window(rows, need, conf, now, (p.get('drift') or {}).get('index', 0))
+        if not window:
+            return None
+        p = {**p, 'drift': window}
+        if not window['failed']:
+            reg.set_probation(act, p)
+            return p
+        ev = dict(window, decided=True, status='mislukt',
+                  reason=f"Terugval na proef over {window['days']} handelsdagen, bovengrens {window['upperPct']:.3f}%")
+    else:
+        ev = probation_mod.evaluate([t['pct'] for t in rows], p.get('expectedPct'), need, conf, since, now)
     upd = {**p, 'trades': ev['trades'], 'avgPct': ev['avgPct'], 'upperPct': ev['upperPct'], 'need': need}
     if not ev['decided']:
         upd['reason'] = ev['reason']

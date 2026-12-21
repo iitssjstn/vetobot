@@ -272,13 +272,25 @@ class ServerVenue(unittest.TestCase):
         self.assertEqual(first[1], want_cost)
         self.assertEqual(first[2], want_weeks)
         self.assertEqual(first[3], want_cal)
-        self.assertEqual(first[4], want_cost[0])
+        self.assertEqual(first[4], {}, 'paperkosten horen niet bij de live trainingskosten')
         # Bybit-trades erbij (veel, met hoge kosten): de Bitvavo-uitkomst blijft exact gelijk.
         self.s.add_feedback([self.bybit_trade(pct=-3.0, costPct=2.5, closedAt=f'2026-11-{d:02d}T10:00:00Z') for d in range(1, 28)])
         self.assertEqual(got(), first)
         # Ook met 'venue': 'bitvavo' expliciet in de rijen.
         self.s.write_json('agent_trades.json', [{**r, 'venue': 'bitvavo'} for r in rows])
         self.assertEqual(got()[:2], first[:2])
+
+    def test_round_uses_only_prior_live_costs(self):
+        from unittest.mock import patch
+        cfg = self.s.config()
+        rows = [dict(t, mode='live', costPct=0.7, at='2024-01-01T10:00:00Z') for t in old_rows()]
+        late = [dict(t, costPct=2, at='2025-01-01T00:00:00Z') for t in rows]
+        paper = [dict(t, mode='paper', costPct=3) for t in rows]
+        self.s.write_json('agent_trades.json', rows + late + paper)
+        with patch.object(self.s.time, 'time', return_value=1735689600 + int(cfg['days'])*86400):
+            result = self.s.round_config(cfg)
+        self.assertEqual(result['costs'], {t['pair']: 0.7 for t in rows})
+        self.assertEqual(result['costPct'], 0.7)
 
     def test_costs_and_livecheck_per_venue(self):
         self.s.write_json('agent_trades.json', old_rows())
