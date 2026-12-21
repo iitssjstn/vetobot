@@ -397,6 +397,21 @@
     th, td { padding: 9px 12px; }
   }
   input.masked { -webkit-text-security: disc; text-security: disc; }
+  .vb-grid { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(0,1fr); gap:16px; }
+  .vb-card { padding:18px 20px; overflow-wrap:anywhere; min-width:0; }
+  .vb-line { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:13px; color:var(--muted); }
+  .vb-line strong { color:var(--text); font-size:23px; letter-spacing:-.03em; }
+  .vb-line b { color:var(--text); font-variant-numeric:tabular-nums; }
+  .vb-card h2 { font-size:16px; color:var(--text); margin:0; letter-spacing:-.02em; }
+  .vb-card > header.vb-line { margin-bottom:16px; }
+  .vb-card select { width:auto; padding:6px 9px; font-size:13px; }
+  .vb-card p { margin:14px 0 0; line-height:1.55; font-size:14px; }
+  .vb-curve { display:block; width:100%; margin:12px 0; }
+  .vb-curve circle:hover { fill-opacity:1; }
+  .vb-compare { border-top:1px solid var(--line); padding-top:12px; margin:12px 0 6px; }
+  #ln-trial { margin-bottom:16px; background:linear-gradient(115deg,var(--up-soft),transparent 70%),var(--panel); }
+  #ln-trial progress { display:block; width:100%; margin:14px 0 6px; height:10px; accent-color:var(--up); }
+  @media(max-width:950px){ .vb-grid { grid-template-columns:minmax(0,1fr); } .vb-card {padding:15px;} }
 </style>
 </head>
 <body>
@@ -499,7 +514,7 @@
     <button class="nav" data-view="market"><svg class="i"><use href="#i-chart"/></svg>Markt<span class="count" id="c-market"></span></button>
     <div class="nav-group">AI-trader &amp; leren</div>
     <button class="nav" data-view="trainer" id="nav-trainer" hidden><svg class="i"><use href="#i-cpu"/></svg>Trainer<span class="count" id="c-trainer"></span></button>
-    <button class="nav" data-view="learning"><svg class="i"><use href="#i-target"/></svg>Learning</button>
+    <button class="nav" data-view="learning"><svg class="i"><use href="#i-target"/></svg>AI &amp; leren</button>
     <div class="nav-group">Systeem</div>
     <button class="nav" data-view="activity"><svg class="i"><use href="#i-list"/></svg>Activiteit</button>
     <button class="nav" data-view="users" id="nav-users" hidden><svg class="i"><use href="#i-users"/></svg>Gebruikers<span class="count" id="c-users"></span></button>
@@ -539,6 +554,18 @@
       <button type="button" class="panel gap lc-dash" id="dash-learn" data-goto="learning" data-anchor="ln-check" hidden></button>
       <div id="dash-alerts"></div>
       <div class="grid tiles gap" id="tiles"></div>
+      <div class="vb-grid gap">
+        <div class="panel vb-card">
+          <header class="vb-line"><h2>Resultaat na kosten</h2>
+            <select id="result-count" aria-label="Aantal recente trades"><option value="10">Laatste 10</option><option value="30" selected>Laatste 30</option><option value="100">Laatste 100</option></select>
+          </header>
+          <div id="result-body"></div>
+        </div>
+        <div class="panel vb-card">
+          <header class="vb-line"><h2>Laatste beslissing</h2><button class="btn sm" data-goto="signals">Alle signalen</button></header>
+          <div id="decision-body"></div>
+        </div>
+      </div>
       <div class="panel gap">
         <div class="panel-h"><h2><svg class="i"><use href="#i-brief"/></svg>Open posities</h2>
           <button class="btn sm" data-goto="positions">Alles bekijken</button></div>
@@ -590,7 +617,8 @@
     </section>
 
     <section data-section="learning" hidden>
-      <div class="panel" id="ln-check" style="margin-bottom:16px"><div class="panel-h"><h2><svg class="i"><use href="#i-check"/></svg>Leert hij echt?</h2><span class="hint" id="ln-check-hint"></span></div>
+      <div class="panel vb-card" id="ln-trial" hidden></div>
+      <div class="panel" id="ln-check" style="margin-bottom:16px"><div class="panel-h"><h2><svg class="i"><use href="#i-check"/></svg>Wordt de AI beter?</h2><span class="hint" id="ln-check-hint"></span></div>
         <div class="panel-b" id="ln-check-body"><p class="muted" style="margin:0">Laden…</p></div></div>
       <div class="panel" id="ln-venue" style="margin-bottom:16px"><div class="panel-h"><h2><svg class="i"><use href="#i-link"/></svg>Bitvavo ↔ Bybit</h2><span class="hint" id="ln-venue-hint"></span></div>
         <details class="panel-b" id="ln-venue-fold"><summary style="cursor:pointer;font-size:13.5px" id="ln-venue-sum">Toon de vergelijking</summary><div style="margin-top:10px"><div id="ln-venue-body"><p class="muted" style="margin:0">Laden…</p></div>
@@ -1337,7 +1365,7 @@ function table(rows, cols, empty, emptyIcon = 'list', rowAttr) {
 
 // ---------- Views ----------
 let pollTimer, state, me, lastNums = {};
-const titles = { dashboard: 'Dashboard', market: 'Markt', positions: 'Posities', signals: 'AI-signalen', aichat: 'AI-chat', trainer: 'Trainer', learning: 'Learning',
+const titles = { dashboard: 'Dashboard', market: 'Markt', positions: 'Posities', signals: 'AI-signalen', aichat: 'AI-chat', trainer: 'Trainer', learning: 'AI & leren',
   trades: 'Trades', activity: 'Activiteit', settings: 'Instellingen', users: 'Gebruikers' };
 const isOn = (section) => !document.querySelector(`[data-section="${section}"]`).hidden;
 
@@ -1506,6 +1534,79 @@ for (const id of ['alerts', 'tiles', 'dash-market', 'market', 'dash-positions', 
   });
 }
 
+// Dashboard gebruikt uitsluitend de huidige momentopname, zonder extra verzoeken.
+function closedSeries(s, limit) {
+  const rows = s.trades.filter(t => (!t.mode || t.mode === s.mode) && !t.virtual &&
+    Number.isFinite(t.pnlEur) && Number.isFinite(Date.parse(t.closedAt)))
+    .sort((a,b) => Date.parse(a.closedAt) - Date.parse(b.closedAt)).slice(-limit);
+  const values = [0];
+  for (const t of rows) values.push(values.at(-1) + t.pnlEur);
+  return { rows, values };
+}
+
+function drawResult(s) {
+  const { rows, values } = closedSeries(s, Number($('result-count').value));
+  const box = $('result-body');
+  if (!rows.length) {
+    box.innerHTML = '<p class="muted">Na de eerste verkoop zie je hier het resultaat na kosten. Open posities staan apart.</p>';
+    return;
+  }
+  const total = values.at(-1);
+  const hi = Math.max(...values), lo = Math.min(...values);
+  const y = v => hi === lo ? 60 : 8 + 104 * (hi-v)/(hi-lo);
+  const x = i => 4 + 492*i/rows.length;
+  const path = values.map((v,i) => (i ? 'L' : 'M') + x(i) + ' ' + y(v)).join(' ');
+  const wins = rows.filter(t => t.pnlEur > 0).length;
+  box.innerHTML = `<div class="vb-line"><strong>${signEur(total)}</strong><span>${wins} van ${rows.length} met winst</span></div>
+    <svg viewBox="0 0 500 120" class="vb-curve" role="img" aria-label="Opgeteld resultaat vanaf nul. Laagste stand ${eur2(lo)}, hoogste stand ${eur2(hi)}" style="color:var(--${total < 0 ? 'down' : total > 0 ? 'up' : 'muted'})">
+      <defs><linearGradient id="vb-wash" x2="0" y2="100%"><stop stop-color="currentColor" stop-opacity=".24"/><stop offset="1" stop-color="currentColor" stop-opacity=".02"/></linearGradient></defs>
+      <path d="${path} L496 119 H4 Z" fill="url(#vb-wash)"/>
+      <path d="M0 ${y(0)} H500" stroke="var(--muted)" stroke-dasharray="4 5"/>
+      <path d="${path}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+      ${rows.map((t,i) => `<circle cx="${x(i+1)}" cy="${y(values[i+1])}" r="${i===rows.length-1 ? 4 : 3}" fill="currentColor" fill-opacity="${i===rows.length-1 ? 1 : .16}"><title>${esc(t.pair)} · ${time(t.closedAt)} · ${eur2(t.pnlEur)} · totaal ${eur2(values[i+1])}</title></circle>`).join('')}
+    </svg>
+    <div class="vb-line"><span>Start € 0</span><span>${rows.length} gesloten · gemiddeld ${signEur(total/rows.length)}</span></div>`;
+}
+
+function drawDecision(s) {
+  const box = $('decision-body');
+  const d = s.decisions.find(row => !row.mode || row.mode === s.mode);
+  if (!d) {
+    const p = s.pairStatus.filter(p => p.reason && p.at).sort((a,b) => Date.parse(b.at)-Date.parse(a.at))[0];
+    box.innerHTML = p ? `<div class="vb-line"><strong>${esc(p.pair)}</strong>${time(p.at)}</div><p>Laatste marktcheck · ${esc(p.reason)}</p>`
+      : '<p class="muted">Nog geen koopsignaal. Zodra er een beslissing is, zie je hier de reden.</p>';
+    return;
+  }
+  const g = d.indicators?.agent;
+  const q = g?.adjustedPct ?? g?.expectedPct;
+  const th = g?.threshold;
+  const label = {approved:'Goedgekeurd',blocked:'Geblokkeerd',vetoed:'Afgewezen door AI'}[d.outcome] ?? 'Beoordeeld';
+  box.innerHTML = `<div class="vb-line"><strong>${esc(d.pair)}</strong><span class="badge ${d.outcome==='approved' ? 'ok' : 'wait'}">${esc(label)}</span></div>
+    <small class="muted">${time(d.at)}</small>
+    ${Number.isFinite(q) && Number.isFinite(th) ? `<div class="vb-line vb-compare">Verwacht na kosten <b>${pct(q)}</b></div>
+    <div class="vb-line">Koopdrempel <b>${pct(th)}</b></div>` : ''}
+    <p>${esc(d.reason || 'Geen toelichting ontvangen.')}</p>`;
+}
+
+function drawTrial(r) {
+  const box = $('ln-trial');
+  const f = r.forward;
+  box.hidden = !f || f.active !== r.active || !(f.end > f.start);
+  if (box.hidden) { box.innerHTML = ''; return; }
+  const now = Date.now();
+  const elapsed = Math.max(0, Math.min(100, 100*(now-f.start)/(f.end-f.start)));
+  const count = f.keys?.length || 1;
+  const stage = f.error ? 'Gegevens onvolledig' : f.status === 'waiting'
+    ? now < f.start ? 'Start gepland' : now < f.end ? 'Vergelijking loopt' : 'Wacht op beoordeling'
+    : f.status === 'passed' ? 'Toets geslaagd' : f.status === 'failed' ? 'Geen promotie' : 'Toets onvolledig';
+  box.innerHTML = `<div class="vb-line"><strong>${stage}</strong><span>v${esc(f.active)} · ${count} ${count === 1 ? 'uitdager' : 'uitdagers'}</span></div>
+    <progress max="100" value="${elapsed}" aria-label="Verstreken deel van de vooruittoets"></progress>
+    <div class="vb-line"><span>${time(f.start)}</span><span>${time(f.end)}</span></div>
+    <p>${f.error ? esc(f.error) : f.status === 'waiting' ? 'Alle modellen krijgen dezelfde periode. Pas na afloop wordt de uitslag berekend.' : esc(f.key)}</p>`;
+}
+// Einde dashboardfuncties
+$('result-count').onchange = () => { if (state) drawResult(state); };
+
 function render() {
   const s = state; if (!s) return;
   const live = s.mode === 'live';
@@ -1561,7 +1662,7 @@ function render() {
   const cash = live ? s.liveBalance?.eurTotal ?? null : s.balanceEur;
   const equity = cash == null ? null : cash + o.valueEur;
   const totalPnl = s.stats.realizedEur + o.pnlEur;
-  const todayPnl = s.stats.realizedTodayEur + o.pnlEur;
+  const todayPnl = s.stats.realizedTodayEur;
   const sign = signEur;
   const tiles = [];
   if (live) tiles.push(['Portefeuille (live)', equity == null ? '–' : eur2(equity),
@@ -1575,13 +1676,12 @@ function render() {
   }
   tiles.push(
     ['Resultaat totaal', sign(totalPnl), `gesloten ${sign(s.stats.realizedEur)} · open ${sign(o.pnlEur)}`, 'var(--up)', 'chart', 'total'],
-    ['Resultaat vandaag', sign(todayPnl), hasOpen ? `incl. open posities · ${s.risk.maxDailyLossEur ? `daglimiet −${eur2(s.risk.maxDailyLossEur)}` : 'daglimiet uit'}`
-      : (s.risk.maxDailyLossEur ? `daglimiet −${eur2(s.risk.maxDailyLossEur)}` : 'daglimiet uit'), 'var(--info)', 'target', 'today'],
+    ['Vandaag gesloten', sign(todayPnl), s.risk.maxDailyLossEur ? `daglimiet −${eur2(s.risk.maxDailyLossEur)}` : 'daglimiet uit', 'var(--info)', 'target', 'today'],
     ['Open posities', `${s.positions.length} / ${s.risk.maxOpenTrades}`,
       hasOpen ? `${sign(o.pnlEur)} (${o.costEur ? pct((o.pnlEur / o.costEur) * 100) : '–'}) op ${eur2(o.costEur)}`
         : `${eur2(s.stake?.effective ?? s.risk.stakeEur)} per trade${s.stake?.extra > 0 ? ` (+${eur2(s.stake.extra)} uit winst)` : ''}`, 'var(--warn)', 'brief', 'open'],
     ['Winrate', s.stats.winRate == null ? '–' : `${s.stats.winRate.toFixed(0)}%`, s.stats.totalTrades ? 'van afgesloten trades' : 'nog geen afgesloten trades', 'var(--up)', 'pulse'],
-    ['AI goed / af', `${s.stats.approved} / ${s.stats.vetoed}`, `${s.stats.blocked} geblokkeerd door regels`, 'var(--accent)', 'cpu'],
+    ['AI akkoord / veto', `${s.stats.approved} / ${s.stats.vetoed}`, `${s.stats.blocked} geblokkeerd door regels`, 'var(--accent)', 'cpu'],
   );
   // Kort oplichten als een bedrag verandert, zodat je ziet dat het meebeweegt.
   const nums = { equity, total: totalPnl, today: todayPnl, open: o.pnlEur };
@@ -1591,6 +1691,7 @@ function render() {
     return `<div class="panel tile ${flash}" style="--c:${c}"><div class="k">${k}${icon(ic)}</div><div class="v num">${v}</div><div class="s">${sub}</div></div>`;
   }).join('');
   lastNums = nums;
+  if (isOn('dashboard')) { drawResult(s); drawDecision(s); }
 
   renderStatus();
   renderDashAlerts(s);
@@ -3092,6 +3193,7 @@ function renderLearning() {
   if (!d) return;
   const j = d.journal ?? {};
   const r = d.registry ?? {};
+  drawTrial(r);
   const nl = (v, dd = 2) => v == null || !Number.isFinite(Number(v)) ? '–' : Number(v).toFixed(dd).replace('.', ',');
   const pc = (v, dd = 2) => v == null || !Number.isFinite(Number(v)) ? '–' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${v > 0 ? '+' : ''}${nl(v, dd)}%</span>`;
   const n = (v) => v == null ? '–' : String(v);
