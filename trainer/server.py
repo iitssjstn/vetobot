@@ -888,12 +888,14 @@ def cost_table(cfg, venue=venues.DEFAULT):
     return per, info, default
 
 
-def agent_extra(tf):
+def agent_extra(tf, recipe_key=None):
     """Echte trades van de AI-trader (paper/live) als extra leervoorbeelden voor "kopen":
     (kenmerken, resultaat %, instaptijd, sluitingstijd, gewicht). train_agent gebruikt alleen trades
     die volledig vóór de validatie zijn afgesloten; virtuele voorbeelden tellen minder zwaar."""
     out = []
     for t in load_agent_trades():
+        if recipe_key and t.get('recipe') != recipe_key:
+            continue
         if t.get('timeframe') != tf or not isinstance(t.get('features'), dict):
             continue
         try:
@@ -1159,7 +1161,7 @@ def helper_claim(body):
     think(f"Helper {name} traint nu: {agent_mod.recipe_text(recipe)}. Waarom: {WHY_RECIPE.get(why, why)}", kind='doing')
     return {'job': {'id': job_id, 'recipe': recipe, 'why': why, 'protocol': HELPER_PROTOCOL, 'agentsVersion': AGENTS_VERSION,
                     'cfg': round_config(cfg), 'pairs': agent_pairs(cfg),
-                    'extra': [list(x) for x in agent_extra(recipe['timeframe'])], 'seed': data.get('round', 0) + 1}}
+                    'extra': [list(x) for x in agent_extra(recipe['timeframe'], agent_search.key_of(recipe))], 'seed': data.get('round', 0) + 1}}
 
 
 def helper_result(body):
@@ -1287,7 +1289,7 @@ def agent_round():
                     state['agentProgress'] = {**state['agentProgress'], 'done': done, 'total': total, 'text': text}
                 agent, report = agent_mod.train_agent({**cfg, **round_config(cfg), 'featureCache': os.path.join(DATA, 'features')},
                                                       recipe, fetch, pairs, log=log, progress=prog,
-                                                      extra=agent_extra(recipe['timeframe']), seed=data.get('round', 0) + 1)
+                                                      extra=agent_extra(recipe['timeframe'], agent_search.key_of(recipe)), seed=data.get('round', 0) + 1)
             finally:
                 state['agentBusy'] = False
         finish_round(recipe, agent, report, 'VPS')
@@ -1348,6 +1350,23 @@ def recipe_metrics(entry):
             'testMean': ts[0] if ts else None, 'testStd': ts[1] if ts else None, 'testTrades': ts[2] if ts else None,
             # Zoveel van die trades zijn echt los van elkaar (rondes op dezelfde eindtest tellen één keer).
             'testEffTrades': eff}
+
+
+def version_metrics(model, entry):
+    """Gebruik de eindtest van exact deze bomen. Receptstatus blijft een aparte toelatingseis."""
+    report = ((model or {}).get('meta') or {}).get('report') or {}
+    test = report.get('test') or {}
+    metrics = recipe_metrics(entry)
+    if not metrics or 'trades' not in test:
+        return metrics  # legacy snapshot zonder eigen rapport
+    row = {'test': test, 'val': report.get('validation'), 'ok': report.get('ok'),
+           'periods': report.get('periods'), 'folds': report.get('folds'),
+           'foldsPositive': report.get('foldsPositive')}
+    exact = recipe_metrics({'rounds': [row]})
+    for k in ('status', 'order', 'tested'):
+        exact[k] = metrics[k]
+    exact['versionSpecific'] = True
+    return exact
 
 
 def _test_spans(entry):
@@ -1436,8 +1455,13 @@ def promotion_gate(new, old, th, same=False, candidates=1):
         return True, 'er was nog geen actief model om mee te vergelijken'
     if new is None:
         return False, 'geen cijfers voor het nieuwe model'
+    if 'testAvg' in new and (not _num(new['testAvg']) or new['testAvg'] <= 0):
+        return False, 'geen positieve eindtest van deze versie'
     factor = float(th['promoteMaxDdFactor'])
     stat = None
+    if new.get('versionSpecific') and (not old.get('versionSpecific') or
+                                       new.get('testStd') is None or old.get('testStd') is None):
+        return False, 'onvoldoende versiegegevens voor een statistische vergelijking'
     if same:
         tol = float(th['retrainTolerancePct']) / 100
         if new['order'] < old['order']:
@@ -1572,12 +1596,15 @@ def _finish_round(recipe, agent, report, by):
             think(f'Je had versie v{pinned} vastgezet, maar dat recept zakte meer dan {agent_search.DANGER_DRAWDOWN}% terug. '
                   'Dat is te riskant: ik maak hem los en kies weer zelf het beste veilige model.', kind='warn')
             pinned = None
-    mine = _safe(lambda: recipe_metrics(entry), 'cijfers berekenen')
-    act_m = _safe(lambda: recipe_metrics(before if key == active_key else active_entry), 'cijfers berekenen')
+    active_model = read_json('agent.json', None)
+    mine = _safe(lambda: version_metrics(agent, entry), 'cijfers berekenen')
+    act_m = _safe(lambda: version_metrics(active_model, before if key == active_key else active_entry), 'cijfers berekenen')
     # Recepten waarvan de proef net mislukte, worden een tijd niet opnieuw gepromoot.
     cooling = _safe(lambda: active_cooldowns(reg), 'afkoelperiodes lezen', {}) or {}
     decision, reason, main, published_key = 'rejected', '', None, None
     try:
+        if active_ok and (act_m is None or (key == active_key and mine is None)):
+            raise ValueError('onvolledige modelvergelijking')
         if pinned is not None:
             decision, reason = 'kept', f'vastgezet op v{pinned}'
         elif not board:
@@ -1590,7 +1617,7 @@ def _finish_round(recipe, agent, report, by):
                 if key in cooling:
                     same_ok, same_why = False, _cooldown_text(cooling[key])
                 else:
-                    same_ok, same_why = promotion_gate(recipe_metrics(entry), recipe_metrics(before), th, same=True)
+                    same_ok, same_why = promotion_gate(mine, act_m, th, same=True)
                 if not same_ok and old_file:
                     # Het vorige model van dit recept blijft (ook in agents/, zodat alles bij elkaar past).
                     write_json(agent_file(key), old_file)
@@ -1614,8 +1641,9 @@ def _finish_round(recipe, agent, report, by):
                     ok, why = False, _cooldown_text(cooling[best['key']])
                 else:
                     # Selectiecorrectie: zoveel recepten met een eindtest dingen mee om de eerste plaats.
-                    tested = sum(1 for e in board if agent_search.score(e)['tested'] >= 1)
-                    ok, why = promotion_gate(recipe_metrics(best), recipe_metrics(active_entry), th, candidates=tested)
+                    tested = sum(1 for e in data['recipes'].values() if agent_search.score(e)['tested'] >= 1)
+                    ok, why = promotion_gate(version_metrics(read_json(agent_file(best['key']), None), best),
+                                             act_m, th, candidates=tested)
                 if ok:
                     main, decision, reason = best, 'promoted', f'{agent_mod.recipe_text(best["recipe"])}: {why}'
                 elif same_retrained and same_ok:
@@ -1677,7 +1705,9 @@ def _finish_round(recipe, agent, report, by):
     expected = None
     if rec is not None and snapshot is not None:
         # Wat de eindtest belooft voor het gepubliceerde recept: daarmee vergelijkt de proefperiode.
-        expected = (_safe(lambda: recipe_metrics(main), 'cijfers berekenen') or {}).get('testAvg')
+        expected = (((snapshot.get('meta') or {}).get('report') or {}).get('test') or {}).get('avgPct')
+        if expected is None:
+            expected = (_safe(lambda: recipe_metrics(main), 'cijfers berekenen') or {}).get('testAvg')
         rec['expectedPct'] = expected
     if rec is not None:
         snap_clean = {k: x for k, x in snapshot.items() if k != 'notice'} if snapshot is not None else None
@@ -1914,14 +1944,14 @@ def _cooldown_text(until):
 
 
 def start_probation(reg, version, key, expected, since, prev_version=None, prev_key=None, th=None):
-    """Een net gepromote versie op proef zetten. Hetzelfde recept opnieuw getraind: de lopende (of
-    geslaagde) proef van de vorige versie loopt door, anders zou een recept dat vaak opnieuw getraind
-    wordt nooit genoeg trades halen. Een vorige versie die nog op proef was, is vervangen."""
+    """Een net gepromote versie op proef zetten. Alleen oude modellen zonder versietijd
+    kunnen een lopende proef van hetzelfde recept voortzetten."""
     th = th or promote_thresholds()
     need = int(th['probationTrades'])
     prev = reg.get(prev_version) if prev_version is not None and prev_version != version else None
     pp = (prev or {}).get('probation') or {}
-    if prev and prev_key == key and pp.get('status') in ('proef', 'geslaagd'):
+    trained = ((reg.read_snapshot(version) or {}).get('meta') or {}).get('trainedAt')
+    if prev and prev_key == key and pp.get('status') == 'proef' and not trained:
         p = {**pp, 'inheritedFrom': prev_version}
         reg.set_probation(version, p)
         if pp.get('status') == 'proef':
@@ -1929,7 +1959,7 @@ def start_probation(reg, version, key, expected, since, prev_version=None, prev_
         return p
     p = {'status': 'proef', 'trades': 0, 'avgPct': None, 'expectedPct': expected, 'upperPct': None, 'since': since, 'decidedAt': None,
          'reason': f'op proef: na {need} echte trades vergelijk ik de praktijk met de eindtest', 'recipeKey': key,
-         'startVersion': version, 'need': need}
+         'startVersion': version, 'need': need, 'trainedAt': trained}
     reg.set_probation(version, p)
     if prev and pp.get('status') == 'proef':
         reg.set_probation(prev_version, {**pp, 'status': None, 'decidedAt': since,
@@ -1988,7 +2018,11 @@ def _check_probation(now=None):
     now = now or time.time()
     since = probation_mod.ts_of(p.get('since'))
     key = p.get('recipeKey')
-    rows = probation_mod.trades_in(probation_mod.real_trades(load_agent_trades()), key, since or 0)
+    trained = p.get('trainedAt')
+    feedback = load_agent_trades()
+    if trained:
+        feedback = [t for t in feedback if t.get('version') == trained]
+    rows = probation_mod.trades_in(probation_mod.real_trades(feedback), key, since or 0)
     ev = probation_mod.evaluate([t['pct'] for t in rows], p.get('expectedPct'), need, conf, since, now)
     upd = {**p, 'trades': ev['trades'], 'avgPct': ev['avgPct'], 'upperPct': ev['upperPct'], 'need': need}
     if not ev['decided']:
@@ -2266,7 +2300,7 @@ def venues_info(cfg, data, pub=None):
     return out
 
 
-AGENT_PART_KEYS = ('version', 'kind', 'timeframe', 'threshold', 'maxHoldCandles', 'safetyStopPct', 'costPct', 'coins', 'recipe', 'entry', 'exit', 'meta')
+AGENT_PART_KEYS = ('version', 'kind', 'timeframe', 'threshold', 'maxHoldCandles', 'minHoldCandles', 'exitMarginPct', 'safetyStopPct', 'costPct', 'costs', 'coins', 'recipe', 'entry', 'exit', 'meta')
 
 
 def regime_plan(board, best, data):

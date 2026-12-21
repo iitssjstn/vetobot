@@ -594,7 +594,7 @@ export class Bot {
       if (!j?.enabled) return;
       const r = this.risk;
       await j.settle((pair, since, limit) => this.ex.fetchOHLCV(pair, '5m', since, limit),
-        { costPct: (r.feePct ?? 0.25) * 2 + (r.slippagePct ?? 0), limit: 50 });
+        { costPct: (r.feePct ?? 0.25) * 2 + 2 * (r.slippagePct ?? 0), limit: 50 });
     } catch (err) {
       this.#journalError(err);
     }
@@ -2475,7 +2475,7 @@ export class Bot {
   async #agentExit(pair, position, price) {
     const a = position.agent;
     // Verkopen met dezelfde AI-trader (recept) die kocht.
-    const agent = agentForRecipe(this.getAgent?.(), a.recipe);
+    const agent = a.exitSnapshot ?? agentForRecipe(this.getAgent?.(), a.recipe);
     if (!agent || !this.strategy.agentMode) return false;
     position.highest = Math.max(position.highest ?? position.entryPrice, price);
     position.lowest = Math.min(position.lowest ?? position.entryPrice, price);
@@ -2801,6 +2801,12 @@ export class Bot {
       const g = indicators.agent;
       this.store.state.positions[pair].agent = { timeframe: g.timeframe, version: g.version, expectedPct: g.expectedPct, recipe: g.recipe ?? null,
         marketRegime: g.marketRegime ?? null, ...(g.sizeFactor != null ? { sizeFactor: g.sizeFactor } : {}), ...(g.explore ? { explore: true, exploreWhy: g.exploreWhy ?? null } : {}) };
+      const source = agentForRecipe(this.getAgent?.(), g.recipe);
+      if (source?.exit && source.recipeKey === g.recipe && source.meta?.trainedAt === g.version) {
+        this.store.state.positions[pair].agent.exitSnapshot = {
+          exit: source.exit, minHoldCandles: source.minHoldCandles, exitMarginPct: source.exitMarginPct,
+        };
+      }
       if (g.explore) this.store.state.positions[pair].explore = true;
       this.store.state.positions[pair].plan = { key: null, stopLossPct: g.safetyStopPct, takeProfitPct: 0, maxHoldMinutes: g.maxHoldMinutes };
     }

@@ -2174,7 +2174,8 @@ class Probation(GateBase):
         # Gemiddeld iets verlies, maar zo'n grote spreiding dat het pech kan zijn.
         pcts = [-0.05 + (3 if i % 2 else -3) for i in range(30)]
         ev = probation.evaluate(pcts, 0.3, 30, 0.9, time.time(), time.time())
-        self.assertEqual(ev['status'], 'geslaagd', ev)
+        self.assertEqual(ev['status'], 'proef', ev)
+        self.assertFalse(ev['decided'])
         self.assertGreater(ev['upperPct'], 0.3)
         self.assertIn('pech', ev['reason'])
         bad = probation.evaluate([-0.3] * 15 + [-0.2] * 15, 0.3, 30, 0.9, time.time(), time.time())

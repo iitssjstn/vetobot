@@ -181,10 +181,11 @@ def learn_exit(markets, H, rnd, say, iters=5, per_entry=6, step=3, fit_kw=None, 
             entry = mk.close[i]
             hs = sorted(rnd.sample(range(H - 1), min(per_entry, H - 1)))
             run_max = entry
-            j_prev = i
+            j_prev = i + 1
             for h in hs:
                 t = i + h
-                run_max = max(run_max, mk.high[j_prev:t + 1].max())
+                if j_prev <= t:
+                    run_max = max(run_max, mk.high[j_prev:t + 1].max())
                 j_prev = t + 1
                 if not (mk.valid[t] and mk.valid[t + 1]):
                     continue
@@ -241,14 +242,8 @@ def simulate_exits(mk, idx, exit_model, exit_med, H, safety_stop, pol=(1, 0.0)):
     active = np.arange(m)
     min_hold = max(1, pol[0])
     h = 0
-    while len(active) and h < H:
+    while len(active) and h <= H:
         t = idx[active] + h
-        end = t >= n - 1
-        if end.any():
-            a = active[end]
-            ret[a] = (mk.close[np.minimum(t[end], n - 1)] / entry[a] - 1) * 100
-            held[a], why[a] = h, 0
-            active, t = active[~end], t[~end]
         if h > 0 and len(active):
             runmax[active] = np.maximum(runmax[active], mk.high[t])
             # Veiligheidsstop binnen de candle
@@ -257,7 +252,13 @@ def simulate_exits(mk, idx, exit_model, exit_med, H, safety_stop, pol=(1, 0.0)):
                 a = active[stop]
                 ret[a], held[a], why[a] = -safety_stop, h, 1
                 active, t = active[~stop], t[~stop]
-        if not len(active):
+        end = t >= n - 1
+        if end.any():
+            a = active[end]
+            ret[a] = (mk.close[np.minimum(t[end], n - 1)] / entry[a] - 1) * 100
+            held[a], why[a] = h, 0
+            active, t = active[~end], t[~end]
+        if not len(active) or h == H:
             break
         rows = np.hstack([mk.X[t], _pos_block(entry[active], mk.close[t], runmax[active], np.full(len(active), h))])
         q = exit_model.predict(_impute(rows, exit_med))
@@ -319,7 +320,7 @@ def _part_outcomes(mk, part, entry_model, entry_med, exit_model, exit_med, H, sa
     """Voor één coin en één periode: verwachte waarde per candle en de uitkomst als hij daar
     zou kopen (in één keer uitgerekend, zodat drempels snel te vergelijken zijn)."""
     lo, hi = mk.split[part]
-    cand = [i for i in range(lo, hi - 1) if mk.valid[i]]
+    cand = [i for i in range(lo, hi - H) if mk.valid[i]]
     if not cand:
         return {}, lo, hi
     q = entry_model.predict(_impute(mk.X[cand], entry_med))
@@ -353,7 +354,7 @@ def market_move(bench, t0, t1):
     return sum(moves) / len(moves) if moves else None
 
 
-def portfolio(trades, markets, slots=2, start=100.0):
+def portfolio(trades, markets, slots=2, start=100.0, accepted=None):
     """Een echte portefeuille door de tijd: startvermogen, hooguit `slots` trades tegelijk, elke
     nieuwe trade krijgt een gelijk deel van het vermogen (vermogen / slots, nooit meer dan het vrije
     geld). Trades van alle coins op echte tijd door elkaar; is alles bezet, dan wordt een trade
@@ -400,6 +401,8 @@ def portfolio(trades, markets, slots=2, start=100.0):
             cash -= alloc
             open_.append({'pair': t['pair'], 'm': m, 'i': t['i'], 'alloc': alloc, 'ret': t['ret'], 'mkt': t.get('mkt'),
                           'exit_ts': int(m.ts[end])})
+            if accepted is not None:
+                accepted.append(t)
             taken += 1
         equity = cash + sum(_value(p, now) for p in open_)
         if equity >= peak:
@@ -578,11 +581,13 @@ def backtest(markets, part, entry_model, entry_med, exit_model, exit_med, H, cos
                     i += max(1, held)
                 else:
                     i += 1
-        n = len(trades)
-        total = sum(t['ret'] for t in trades)
+        executed = []
         # Risico: de terugval van een echte portefeuille (zoveel trades tegelijk als de bot, op echte
         # tijd, ook verlies tijdens een trade), in % van het vermogen.
-        pf = portfolio(trades, markets, slots)
+        pf = portfolio(trades, markets, slots, accepted=executed)
+        trades = executed
+        n = len(trades)
+        total = sum(t['ret'] for t in trades)
         dd = pf['maxDrawdownPct']
         # Vergelijken met meedobberen: wat de markt tijdens elke trade deed, en het voordeel daarboven.
         cmp = [t for t in trades if t['mkt'] is not None]
