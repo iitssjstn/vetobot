@@ -297,7 +297,7 @@ def pick(recipes, timeframes, rnd=None, now=None, exclude=frozenset(), may_retes
     mogen altijd. Is er niets dat mag, dan (None, 'te vers'): even wachten op nieuwe data."""
     rnd = rnd or random.Random()
     now = now or time.time()
-    allowed = {key_of(r): r for r in all_recipes(timeframes) if key_of(r) not in exclude}
+    allowed = {key: r for r in all_recipes(timeframes) if (key := key_of(r)) not in exclude}
     # Verder bouwen mag ook op een beste recept dat zelf nog te vers is om opnieuw te trainen.
     base_board = [e for e in leaderboard(recipes, 5) if key_of(e['recipe']) in allowed and status(e) not in ('afgevallen', 'te riskant')]
     if may_retest is not None:
@@ -324,7 +324,8 @@ def pick(recipes, timeframes, rnd=None, now=None, exclude=frozenset(), may_retes
     # 3. Iets nieuws, vaker op candle-tijden die tot nu toe goed werkten.
     fresh = [r for k, r in allowed.items() if k not in recipes]
     if fresh:
-        w = [tf_weight(recipes, r['timeframe']) for r in fresh]
+        weights = {tf: tf_weight(recipes, tf) for tf in dict.fromkeys(r['timeframe'] for r in fresh)}
+        w = [weights[r['timeframe']] for r in fresh]
         return rnd.choices(fresh, weights=w, k=1)[0], 'fresh'
     # Alles al eens geprobeerd: het langst niet geteste goede recept opnieuw.
     old = sorted((e for e in recipes.values() if key_of(e['recipe']) in allowed and status(e) not in ('afgevallen', 'te riskant')),

@@ -260,6 +260,10 @@ def simulate_exits(mk, idx, exit_model, exit_med, H, safety_stop, pol=(1, 0.0)):
             active, t = active[~end], t[~end]
         if not len(active) or h == H:
             break
+        # Stops en eindgrenzen blijven actief tijdens de minimale houdtijd.
+        if h < min_hold:
+            h += 1
+            continue
         rows = np.hstack([mk.X[t], _pos_block(entry[active], mk.close[t], runmax[active], np.full(len(active), h))])
         q = exit_model.predict(_impute(rows, exit_med))
         # Geduld (uit het recept): minstens pol[0] candles vasthouden, en pas verkopen als de
