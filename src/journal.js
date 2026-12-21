@@ -105,7 +105,7 @@ export function ruleOf(ind, reason = null) {
   const g = ind?.agent;
   if (g) {
     return { type: g.explore ? 'verkenner' : 'ai-trader', expectedPct: fin(g.expectedPct), adjustedPct: fin(g.adjustedPct), threshold: fin(g.threshold),
-      recipe: g.recipe ?? null, timeframe: g.timeframe ?? null, ...(g.explore ? { why: g.exploreWhy ?? null } : {}) };
+      recipe: g.recipe ?? null, ...(g.version ? { version: g.version } : {}), timeframe: g.timeframe ?? null, ...(g.explore ? { why: g.exploreWhy ?? null } : {}) };
   }
   const a = ind?.mlArm;
   if (a) return { type: 'strategie', key: a.key ?? null, prob: fin(ind.mlProb), minProb: fin(a.minProb), estimatePct: fin(a.estimatePct), timeframe: a.timeframe ?? null };
@@ -488,7 +488,7 @@ export class Journal {
         // De verwachting van het model zelf (vóór de bijsturing), zoals bij de eigen trades.
         const expectedPct = fin(rule?.expectedPct) ?? r.expected_pct;
         out.push({ id: r.id, at: iso(r.at), pair: r.pair, recipe: r.recipe ?? null, timeframe: r.timeframe ?? null, regime: r.regime ?? null, stage: r.stage,
-          expectedPct, adjustedPct: fin(rule?.adjustedPct) ?? r.expected_pct, horizon: h, retPct: labels[h] });
+          expectedPct, ...(rule?.version ? { version: rule.version } : {}), adjustedPct: fin(rule?.adjustedPct) ?? r.expected_pct, horizon: h, retPct: labels[h] });
         if (out.length >= limit) break;
       }
       return out;

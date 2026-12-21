@@ -2299,7 +2299,7 @@ export class Bot {
         }
       }
       if (!outcome) { remaining.push(position); continue; }
-      const agent = { recipe: position.recipe, explore: true, virtual: true,
+      const agent = { recipe: position.recipe, version: position.version, explore: true, virtual: true,
         exploreWhy: position.exploreWhy, expectedPct: position.expectedPct, marketRegime: position.marketRegime };
       const trades = (this.store.state.explorationTrades ??= []);
       trades.unshift({ pair, openedAt: position.openedAt, closedAt: outcome.closedAt,
@@ -2341,7 +2341,23 @@ export class Bot {
     // Op een andere beurs (Bybit) met de kosten van die beurs in plaats van die van Bitvavo (zie venueCostShift).
     const shift = this.venueCostShift(agent, pair);
     const qModel = predictRaw(agent.entry, x.f) + shift;
-    const { q, adj } = correctedExpectation(qModel, pair, this.learnCorr);
+    const trainedAt = agent.meta?.trainedAt;
+    let corr = this.learnCorr;
+    if (agent.recipeKey && trainedAt) {
+      if (this.correctionSource !== this.learnCorr || !this.versionCorrections) {
+        this.correctionSource = this.learnCorr;
+        this.versionCorrections = new Map();
+      }
+      const id = JSON.stringify([this.venue, this.mode, agent.recipeKey, trainedAt]);
+      if (!this.versionCorrections.has(id)) {
+        const trades = this.#learningTrades().filter((t) => t.agent?.recipe === agent.recipeKey &&
+          t.agent.version === trainedAt && (!t.mode || t.mode === this.mode));
+        const missed = this.#labeledRejections().filter((t) => t.recipe === agent.recipeKey && t.version === trainedAt);
+        this.versionCorrections.set(id, onlineCorrection(trades, LEARN, missed));
+      }
+      corr = this.versionCorrections.get(id);
+    }
+    const { q, adj } = correctedExpectation(qModel, pair, corr);
     const nl = (v, d = 2) => `${v >= 0 ? '+' : ''}${v.toFixed(d).replace('.', ',')}`;
     const adjTxt = (Math.abs(adj) >= 0.005 ? ` (model ${nl(qModel)}%, ${adj > 0 ? 'bijgestuurd omhoog' : 'bijgestuurd omlaag'} met ${nl(adj)} door eigen trades)` : '') +
       (Math.abs(shift) >= 0.005 ? ` (met de kosten van ${this.venueLabel}: ${nl(venueCostPct(agent, pair, this.venue, this.risk.slippagePct)).replace('+', '')}% per ronde)` : '');
@@ -2792,14 +2808,14 @@ export class Bot {
       highest: fill.price,
       lowest: fill.price,
       atrAtEntry: indicators?.atr ?? null,
-      entrySlipPct: slippagePct('buy', expected, fill.price),
+      entrySlipPct: slippagePct('buy', indicators?.agent?.entryClose ?? expected, fill.price),
       // Beurs in USDT: ook wat de aankoop in USDT kostte en tegen welke koers naar euro is omgerekend.
       ...(fill.quote ? { venue: this.venue, quote: fill.quote, costQuote: fill.costQuote, entryFeeQuote: fill.feeQuote, entryEurRate: fill.eurRate } : {}),
     };
     // AI-trader: hij beslist zelf wanneer hij verkoopt; alleen de noodstop en maximale duur als vangnet.
     if (indicators?.agent) {
       const g = indicators.agent;
-      this.store.state.positions[pair].agent = { timeframe: g.timeframe, version: g.version, expectedPct: g.expectedPct, recipe: g.recipe ?? null,
+      this.store.state.positions[pair].agent = { timeframe: g.timeframe, version: g.version, expectedPct: g.expectedPct, adjustedPct: g.adjustedPct, recipe: g.recipe ?? null,
         marketRegime: g.marketRegime ?? null, ...(g.sizeFactor != null ? { sizeFactor: g.sizeFactor } : {}), ...(g.explore ? { explore: true, exploreWhy: g.exploreWhy ?? null } : {}) };
       const source = agentForRecipe(this.getAgent?.(), g.recipe);
       if (source?.exit && source.recipeKey === g.recipe && source.meta?.trainedAt === g.version) {
@@ -3469,7 +3485,7 @@ export class Bot {
       maePct,
       ...(pos.quote || fill.quote ? { venue: pos.venue ?? this.venue, quote: pos.quote ?? fill.quote, costQuote: pos.costQuote ?? null, proceedsQuote: fill.costQuote ?? null,
         entryEurRate: pos.entryEurRate ?? null, exitEurRate: fill.eurRate ?? null } : {}),
-      ...(pos.agent ? { agent: { recipe: pos.agent.recipe ?? null, marketRegime: pos.agent.marketRegime ?? null, expectedPct: pos.agent.expectedPct ?? null,
+      ...(pos.agent ? { agent: { recipe: pos.agent.recipe ?? null, version: pos.agent.version, adjustedPct: pos.agent.adjustedPct, marketRegime: pos.agent.marketRegime ?? null, expectedPct: pos.agent.expectedPct ?? null,
         ...(pos.agent.sizeFactor != null ? { sizeFactor: pos.agent.sizeFactor } : {}),
         ...(pos.agent.explore ? { explore: true, exploreWhy: pos.agent.exploreWhy ?? null } : {}) } } : {}),
     });
@@ -3489,6 +3505,8 @@ export class Bot {
         this.onFeedback?.({ kind: 'agentTrade', pair, timeframe: pos.agent.timeframe, recipe: pos.agent.recipe ?? null, pct, version: pos.agent.version,
           features: pos.ml?.features ?? null, mode: this.broker.mode, entryTs: pos.ml?.ts ?? Date.parse(pos.openedAt),
           openedAt: pos.openedAt, closedAt: new Date().toISOString(), marketRegime: pos.agent.marketRegime ?? null, costPct: tradeCost,
+          execution: { slots: Number(this.risk.maxOpenTrades), cooldown: Number(this.risk.cooldownMinutes ?? 0), adjust: Number(this.strategy.agentThrAdjust ?? 0), stop: Number(this.risk.agentOwnStop ?? 1) ? Number(this.risk.stopLossPct ?? 0) : 0,
+            trigger: Number(this.risk.pumpTriggerPct ?? 3), give: Number(this.risk.pumpGivebackPct ?? 30), gap: Number(this.risk.pumpMinGapPct ?? 1) },
           explore: Boolean(pos.agent.explore), expectedPct: pos.agent.expectedPct ?? null });
       } catch { /* extraatje */ }
       this.think(`Trade ${pair} afgesloten met ${pct >= 0 ? '+' : ''}${pct.toFixed(2).replace('.', ',')}% (verwacht bij aankoop: ` +

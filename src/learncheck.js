@@ -143,6 +143,7 @@ const keyOf = (v) => v?.publishedKey || v?.recipeKey || null;
 
 // Hoe kwam deze versie in gebruik? Volgt hertrainingen van hetzelfde recept terug tot de echte keuze.
 export function provenance(v, versions, depth = 0) {
+  if (v?.forward?.result?.passed) return { kind: 'test', version: v.version, text: 'via een gepaarde vooruittoets over 28 dagen' };
   const r = String(v?.reason ?? '');
   if (/zekerheid beter/.test(r)) {
     const m = r.match(/met [\d,.]+% zekerheid beter: [^()]*(\([^)]*\))?/);
@@ -182,6 +183,16 @@ export function checkVersions({ trainer, now = Date.now() }) {
   }
   if (reg.pinned != null && reg.pinned === act.version) {
     return make('versions', 'warn', `Je hebt ${name} zelf vastgezet; de leerserver promoveert zolang geen nieuwe versie.${probTxt}`, 'Maak de versie los bij Learning → Modelprestaties als hij weer zelf mag kiezen.');
+  }
+  const job = reg.forward;
+  if (job?.active === act.version && job.error) {
+    return make('versions', 'warn', `Vooruittoets onvolledig. ${job.error}`);
+  }
+  if (job?.active === act.version && job.status === 'waiting') {
+    return make('versions', 'warn', `Vaste vergelijking van ${name} met ${job.key} tot ${job.until}.${probTxt}`);
+  }
+  if (job?.active === act.version && job.status === 'failed') {
+    return make('versions', 'warn', `Geen promotie. Ondergrens dagelijks verschil ${pp(job.result.lowerDelta)}. Uitgevoerde trades ${job.result.champion.trades} tegenover ${job.result.challenger.trades}.`);
   }
   const prov = provenance(act, versions);
   const promoted = versions.filter((v) => v.decision === 'promoted').map((v) => ts(v.at)).filter((t) => t != null);
@@ -239,6 +250,7 @@ export function checkPractice({ trainer, trades = [], now = Date.now() }) {
   if (!windows.length) windows.push({ at: ts(act.at) ?? 0, end: null, key: keyOf(act) });
   const rows = trades.filter((t) => {
     if (!realAgentTrade(t)) return false;
+    if (act.probation?.trainedAt && t.agent.version !== act.probation.trainedAt) return false;
     const open = ts(t.openedAt) ?? ts(t.closedAt);
     return windows.some((w) => t.agent.recipe === w.key && open >= w.at && (w.end == null || open < w.end));
   });
@@ -249,15 +261,20 @@ export function checkPractice({ trainer, trades = [], now = Date.now() }) {
   if (rows.length < C.practiceMinTrades) {
     return nodata('practice', rows.length, C.practiceMinTrades, `${plural(rows.length, 'echte trade', 'echte trades')} met v${act.version} (minstens ${C.practiceMinTrades} nodig voor een toets); ${promise}.`);
   }
-  const all = practiceTest(rows.map((t) => t.pnlPct), target, `Paper en live samen (v${act.version})`);
-  const parts = [all];
+  const paper = rows.filter((t) => t.mode !== 'live').map((t) => t.pnlPct);
+  const parts = [];
+  if (paper.length >= C.practiceMinTrades) parts.push(practiceTest(paper, target, 'Alleen paper'));
   if (live.length >= C.practiceMinTrades) parts.push(practiceTest(live, target, 'Alleen live'));
+  if (!parts.length) return make('practice', 'warn', `Nog onvoldoende trades per modus. Paper ${paper.length}, live ${live.length}.`);
   const liveNote = live.length && live.length < C.practiceMinTrades ? ` Live: ${plural(live.length, 'trade', 'trades')} (te weinig voor een aparte toets).` : '';
   const text = `${parts.map((x) => x.text).join('. ')}; ${promise}.${liveNote}`;
   if (parts.some((x) => x.bad)) {
-    return make('practice', 'bad', `Aantoonbaar slechter dan beloofd. ${text}`, 'De proefperiode zet een versie die slechter is dan beloofd vanzelf terug. Gebeurt dat niet (vastgezet?), kijk dan bij Learning → Praktijk tegen verwachting.');
+    return make('practice', 'bad', `Aantoonbaar slechter dan beloofd. ${text}`, 'Controleer de proefstatus en beschikbare terugvalversies bij Learning.');
   }
-  return make('practice', 'ok', `Niet aantoonbaar slechter dan beloofd. ${text}`);
+  if (parts.some((x) => x.upper == null || 2*x.mean - x.upper <= 0) || (live.length && live.length < C.practiceMinTrades)) {
+    return make('practice', 'warn', `Onvoldoende bewijs voor positieve nettowinst. ${text}`);
+  }
+  return make('practice', 'ok', `Positieve ondergrens na kosten. ${text}`);
 }
 
 // ---------- 5 en 6. Laatste 30 dagen tegenover de 30 daarvoor ----------
@@ -294,7 +311,10 @@ export function checkTrend({ trades = [], now = Date.now() }) {
 
 export function checkError({ trades = [], now = Date.now() }) {
   const C = LEARN_CHECK;
-  const { recent, before } = periods(trades, now, (t) => (Number.isFinite(t.agent?.expectedPct) ? Math.abs(t.pnlPct - t.agent.expectedPct) : null));
+  const { recent, before } = periods(trades, now, (t) => {
+    const prediction = t.agent?.adjustedPct ?? t.agent?.expectedPct;
+    return Number.isFinite(prediction) ? Math.abs(t.pnlPct - prediction) : null;
+  });
   const need = C.trendMinTrades;
   if (recent.length < need || before.length < need) {
     const have = Math.min(recent.length, before.length);
@@ -321,7 +341,7 @@ export function verdict(checks) {
   const bad = checks.filter((c) => c.status === 'bad');
   if (bad.length) return { level: 'bad', key: 'bad', text: VERDICTS.bad, detail: bad.map((c) => c.title).join(', ') };
   if (by.training?.status !== 'ok') return { level: 'warn', key: 'unknown', text: VERDICTS.unknown, detail: by.training?.text ?? '' };
-  if (by.trend?.status === 'ok') return { level: 'ok', key: 'better', text: VERDICTS.better, detail: by.trend.text };
+  if (['trend', 'practice', 'versions', 'feedback'].every((k) => by[k]?.status === 'ok')) return { level: 'ok', key: 'better', text: VERDICTS.better, detail: by.trend.text };
   return { level: 'warn', key: 'learning', text: VERDICTS.learning, detail: 'het resultaat is (nog) niet aantoonbaar beter dan de maand ervoor' };
 }
 

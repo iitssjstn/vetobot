@@ -869,13 +869,20 @@ def load_agent_trades(venue=venues.DEFAULT):
     return venues.rows_of(read_json(venues.trades_file(venue), []), venue)
 
 
-def cost_table(cfg, venue=venues.DEFAULT):
+def cost_table(cfg, venue=venues.DEFAULT, mode=None, before=None):
     """Werkelijke kosten per ronde (kopen + verkopen, %) per coin, gemeten door de bot: fees plus
     de afwijking van de koers. Voorzichtig: het 75e percentiel van de laatste 30 trades.
     Per beurs: alleen de trades van die beurs; zonder genoeg metingen Bitvavo de ingestelde kosten,
     Bybit 2 x de Bybit-fee plus de slippage (zie venues.base_cost).
     Geeft (kosten per coin, uitleg per coin, kosten voor coins zonder eigen metingen)."""
-    rows = [t for t in load_agent_trades(venue) if not t.get('virtual') and isinstance(t.get('costPct'), (int, float))]
+    rows = [t for t in load_agent_trades(venue) if not t.get('virtual') and _num(t.get('costPct')) and 0 <= t['costPct'] < 100]
+    if before is not None:
+        rows = [t for t in rows if (_iso_ts(t.get('at')) or float('inf')) < before]
+    if mode:
+        rows = [t for t in rows if t.get('mode') == mode and not t.get('explore')]
+    elif venue == venues.DEFAULT:
+        live = [t for t in rows if t.get('mode') == 'live' and not t.get('explore')]
+        rows = live or [t for t in rows if t.get('mode') != 'live']
     base = venues.base_cost(cfg, venue)
     default = _p75([t['costPct'] for t in rows[-200:]]) if len(rows) >= COST_MIN_ALL else base
     per, info = {}, {}
@@ -923,6 +930,17 @@ def _float_or_none(v):
         return None
 
 
+def execution_settings(t):
+    x = t.get('execution')
+    limits = {'stop': (0, 99), 'trigger': (0, 100), 'give': (5, 90), 'gap': (0.2, 10)}
+    if isinstance(x, dict) and all(_num(x.get(k)) and lo <= x[k] <= hi for k,(lo,hi) in limits.items()):
+        out = {k:x[k] for k in limits}
+        for k,lo,hi in [('slots',1,20), ('cooldown',0,10080), ('adjust',-1,1)]:
+            if _num(x.get(k)) and lo <= x[k] <= hi:
+                out[k] = int(x[k]) if k == 'slots' else x[k]
+        return out
+
+
 def add_agent_trades(items, venue=venues.DEFAULT):
     """Uitkomsten van echte trades van de AI-trader: telt mee voor 'bewezen' en om van te leren.
     Een andere beurs (venue 'bybit'): in een eigen bestand, met 'venue' en de coin als X/EUR (de naam op
@@ -939,7 +957,7 @@ def add_agent_trades(items, venue=venues.DEFAULT):
                           'mode': str(t.get('mode') or ''), 'pair': str(t.get('pair') or ''), 'at': datetime.now().isoformat(timespec='seconds'),
                           'entryTs': _int_or_none(t.get('entryTs')), 'openedAt': str(t.get('openedAt') or ''), 'closedAt': str(t.get('closedAt') or ''),
                           'marketRegime': t.get('marketRegime') if t.get('marketRegime') in agent_search.REGIMES else None,
-                          'costPct': _float_or_none(t.get('costPct')), 'explore': bool(t.get('explore') or t.get('virtual')),
+                          'execution': execution_settings(t), 'costPct': _float_or_none(t.get('costPct')), 'explore': bool(t.get('explore') or t.get('virtual')),
                           'virtual': bool(t.get('virtual')),
                           'expectedPct': _float_or_none(t.get('expectedPct'))})
         except (KeyError, TypeError, ValueError):
@@ -949,7 +967,21 @@ def add_agent_trades(items, venue=venues.DEFAULT):
     if not clean:
         return 0
     with feedback_lock:
-        rows = (read_json('agent_trades.json', []) + clean)[-5000:]
+        previous = read_json('agent_trades.json', [])
+        def identity(t):
+            return tuple(t.get(k) for k in ('mode', 'pair', 'recipe', 'version', 'openedAt', 'closedAt'))
+        seen = {identity(t) for t in previous}
+        unique = []
+        for t in clean:
+            if t['openedAt'] and t['closedAt'] and t['pair']:
+                if identity(t) in seen:
+                    continue
+                seen.add(identity(t))
+            unique.append(t)
+        clean = unique
+        if not clean:
+            return 0
+        rows = (previous + clean)[-5000:]
         write_json('agent_trades.json', rows)
     # agents.json lezen-aanpassen-schrijven onder publish_lock: anders kan een leerronde of een
     # terugzetting die tegelijk agents.json schrijft verloren gaan ('published' wijst dan naar een
@@ -1125,7 +1157,9 @@ def release(recipe):
 
 def round_config(cfg):
     """Instellingen voor train_agent (ook wat een helper meekrijgt)."""
-    costs, _, cost_default = cost_table(cfg)
+    # Gebruik voor alle folds alleen kosten die vóór de vroegste validatie bekend waren.
+    cutoff = time.time() - int(cfg['days'])*86400
+    costs, _, cost_default = cost_table(cfg, mode='live', before=cutoff)
     return {'costPct': cost_default, 'costs': costs, 'days': int(cfg['days']),
             'agent': {k: cfg['agent'].get(k) for k in ('safetyStopPct', 'maxOpen')}}
 
@@ -1551,6 +1585,89 @@ def _safe(fn, what, default=None):
         return default
 
 
+def forward_choice(active, version, board, data, cfg, cooling, th):
+    """Eén vast paar per periode. Een helper mag de kandidaat niet tussentijds verwisselen."""
+    import forward
+    job = read_json('forward.json', {})
+    now = int(time.time()*1000)
+    if job and job['active'] == version and job.get('championAt') == active['meta']['trainedAt']:
+        if job['status'] == 'waiting':
+            return None, 'vooruittoets loopt tot ' + job['until']
+        if job['status'] == 'passed' and now >= job['end'] and (job.get('result') or {}).get('passed'):
+            key = job['key']
+            chosen = data['recipes'].get(key)
+            if chosen and key not in cooling and agent_search.usable(chosen):
+                frozen = read_json('forward-models.json', {})
+                if frozen.get('id') != job['id']:
+                    return None, 'ongeldige vooruittoets'
+                model = frozen['challenger']
+                if model['meta']['trainedAt'] == job['trainedAt']:
+                    write_json(agent_file(key), model)
+                    return chosen, 'gepaarde vooruittoets geslaagd: ' + job['until']
+        if job.get('retryAfter', 0) > now:
+            return None, 'vooruittoets zonder promotie'
+    for e in board:
+        key = e['key']
+        if key in cooling or agent_search.status(e) not in ('betrouwbaar', 'veelbelovend'):
+            continue
+        if agent_search.score(e)['tested'] < th['promoteMinRounds']:
+            continue
+        candidate = read_json(agent_file(key), {})
+        meta = candidate.get('meta') or {}
+        if not meta.get('trainedAt') or not (meta.get('report') or {}).get('ok'):
+            continue
+        if key == active.get('recipeKey') and meta['trainedAt'] == active['meta'].get('trainedAt'):
+            continue
+        costs, _, default = cost_table(cfg, mode='live')
+        start = (now//forward.DAY+1)*forward.DAY
+        end = start+forward.DAYS*forward.DAY
+        settings = {'slots': cfg['agent']['maxOpen'], 'default': max(default, cfg['costPct']),
+                    'costs': {k: max(v, cfg['costPct']) for k,v in costs.items()},
+                    'confidence': th['promoteConfidence'], 'factor': th['promoteMaxDdFactor'],
+                    'stop': 0, 'trigger': 3, 'give': 30, 'gap': 1}
+        for t in reversed(load_agent_trades()):
+            if t.get('mode') == 'live' and t.get('execution') and not t.get('explore'):
+                settings.update(t['execution'])
+                break
+        job = dict(active=version, championAt=active['meta']['trainedAt'], key=key, trainedAt=meta['trainedAt'], start=start, end=end,
+                   until=time.strftime('%Y-%m-%d UTC', time.gmtime(end/1000)), status='waiting',
+                   settings=settings, id=secrets.token_hex(12))
+        write_json('forward-models.json', dict(id=job['id'], champion=active, challenger=candidate))
+        write_json('forward.json', job)
+        return None, 'vooruittoets gestart tot ' + job['until']
+    return None, 'nog geen kandidaat voor vooruittoets'
+
+
+def forward_work():
+    """Buiten publish_lock ophalen en rekenen. Eén eindbeslissing, geen tussentijds toetsen."""
+    import forward
+    job = read_json('forward.json', {})
+    now = int(time.time()*1000)
+    if job.get('status') != 'waiting' or now < job['end'] or now < job.get('retryAfter', 0):
+        return
+    models = read_json('forward-models.json', {})
+    def fetch(pair, tf, days):
+        return trainer.fetch_candles(pair, tf, days, cache_dir=os.path.join(DATA, 'forward-candles'),
+                                     now_ms=job['end'])
+    try:
+        if models.get('id') != job['id']:
+            raise ValueError('vaste modellen ontbreken')
+        a, b = [forward.replay(models[k], fetch, job['start'], job['settings'])
+                for k in ('champion', 'challenger')]
+        result = forward.compare(a, b, job['settings'])
+        job.update(status='passed' if result['passed'] else 'failed', result=result,
+                   retryAfter=now+forward.DAY, error=None)
+    except Exception as exc:
+        job.update(error=str(exc)[:160], retryAfter=now+3600000)
+        if now-job['end'] >= forward.DAY:
+            job['status'] = 'incomplete'
+    with publish_lock:
+        if read_json('forward.json', {}).get('id') == job['id']:
+            write_json('forward.json', job)
+            if job['status'] != 'waiting':
+                write_json('forward-last.json', job)
+
+
 def _finish_round(recipe, agent, report, by):
     """Uitkomst verwerken en beslissen wat de bot krijgt. Publiceren gebeurt alleen bij een aantoonbare
     verbetering (promotion_gate), of uit veiligheid als het actieve recept te riskant werd of verdween.
@@ -1607,6 +1724,11 @@ def _finish_round(recipe, agent, report, by):
             raise ValueError('onvolledige modelvergelijking')
         if pinned is not None:
             decision, reason = 'kept', f'vastgezet op v{pinned}'
+        elif active_ok and active_model and (active_model.get('meta') or {}).get('trainedAt'):
+            if active_version is None:
+                raise ValueError('actieve versie onbekend')
+            main, reason = forward_choice(active_model, active_version, board, data, cfg, cooling, th)
+            decision = 'promoted' if main else 'kept'
         elif not board:
             decision, reason = 'rejected', 'geen bruikbaar recept (alles te riskant of zonder model)'
         else:
@@ -1709,6 +1831,12 @@ def _finish_round(recipe, agent, report, by):
         if expected is None:
             expected = (_safe(lambda: recipe_metrics(main), 'cijfers berekenen') or {}).get('testAvg')
         rec['expectedPct'] = expected
+        if reason.startswith('gepaarde vooruittoets'):
+            rec['forward'] = read_json('forward.json', {})
+            exact_report = snapshot['meta']['report']
+            rec.update(session_record(main['recipe'], snapshot, {**exact_report, 'at': report['at']},
+                                      by, cfg, main, version_metrics(snapshot, main), act_m, active_version,
+                                      active_key, decision, reason, published_key))
     if rec is not None:
         snap_clean = {k: x for k, x in snapshot.items() if k != 'notice'} if snapshot is not None else None
         saved = _safe(lambda: reg.record(rec, snapshot=snap_clean), 'sessie opslaan')
@@ -1815,6 +1943,10 @@ def registry_practice(reg, versions, trades=None):
 def registry_info():
     reg = registry()
     out = reg.summary(200, thresholds=promote_thresholds())
+    for field, filename in [('forward', 'forward.json'), ('lastForward', 'forward-last.json')]:
+        job = read_json(filename, {})
+        if job:
+            out[field] = job
     _safe(lambda: registry_practice(reg, out['versions']), 'praktijkresultaten berekenen')
     out['cooldowns'] = _safe(lambda: active_cooldowns(reg), 'afkoelperiodes lezen', {}) or {}
     _safe(lambda: add_registry_venues(out), 'cijfers per beurs toevoegen')
@@ -1890,6 +2022,7 @@ def _restore_version(reg, v, rec, snap, data, pin, by, reason, extra=None, notic
                          'status': agent_search.status(entry) if entry else snap.get('recipeStatus'), 'at': now,
                          'regimes': {r: p.get('key') for r, p in (snap.get('regimes') or {}).items()}}
     write_json('agents.json', data)
+    write_json('forward.json', {})
     reg.set_active(v)
     if pin:
         reg.set_pinned(v)
@@ -2021,7 +2154,13 @@ def _check_probation(now=None):
     trained = p.get('trainedAt')
     feedback = load_agent_trades()
     if trained:
-        feedback = [t for t in feedback if t.get('version') == trained]
+        feedback = [t for t in feedback if t.get('version') == trained and t.get('recipe') == key
+                    and not t.get('virtual') and not t.get('explore')
+                    and (probation_mod.ts_of(t.get('openedAt')) or 0) >= (since or 0)]
+        mode = p.get('mode') or ('live' if any(t.get('mode') == 'live' and not t.get('explore') for t in feedback) else 'paper')
+        feedback = [t for t in feedback if t.get('mode') == mode]
+        if feedback:
+            p = {**p, 'mode': mode}
     rows = probation_mod.trades_in(probation_mod.real_trades(feedback), key, since or 0)
     ev = probation_mod.evaluate([t['pct'] for t in rows], p.get('expectedPct'), need, conf, since, now)
     upd = {**p, 'trades': ev['trades'], 'avgPct': ev['avgPct'], 'upperPct': ev['upperPct'], 'need': need}
@@ -2100,9 +2239,14 @@ def paper_rows(key=None, venue=venues.DEFAULT):
             and (key is None or t.get('recipe') == key)]
 
 
-def live_check(key, entry, assumed_cost=None, venue=venues.DEFAULT):
+def live_check(key, entry, assumed_cost=None, venue=venues.DEFAULT, model=None):
     """De eisen voor live voor één recept op één beurs (zie livecheck.py): alleen de paper-trades van die beurs."""
-    return livecheck.check(paper_rows(key, venue), agent_search.status(entry) if entry else 'onbekend',
+    rows = paper_rows(key, venue)
+    model = model or (read_json(agent_file(key), {}) if key else {})
+    trained = (model.get('meta') or {}).get('trainedAt')
+    if trained:
+        rows = [t for t in rows if t.get('version') == trained]
+    return livecheck.check(rows, agent_search.status(entry) if entry else 'onbekend',
                            slots=int(config()['agent'].get('maxOpen') or 2), assumed_cost=assumed_cost)
 
 
@@ -2278,7 +2422,7 @@ def add_venue_fields(a, cfg, data):
             part.setdefault('venueStats', {})[v] = venue_stats_for(key, v, stats, live)
             entry = data['recipes'].get(key)
             if entry:
-                part.setdefault('venueLiveCheck', {})[v] = live_check(key, entry, cost, venue=v)
+                part.setdefault('venueLiveCheck', {})[v] = live_check(key, entry, cost, venue=v, model=part)
     return a
 
 
@@ -2486,6 +2630,7 @@ def cleanup_files(now=None):
     now = now or time.time()
     removed = 0
     subs = [(venues.data_dir(DATA, sub, v), days) for v in venues.VENUES for sub, days in (('features', 14), ('candles', 30))]
+    subs.append((path('forward-candles'), 35))
     for d, days in subs:
         if not os.path.isdir(d):
             continue
@@ -2557,6 +2702,7 @@ def agent_worker():
             time.sleep(5)
             continue
         try:
+            _safe(forward_work, 'vooruittoets')
             agent_round()
         except Exception as e:
             log(f'AI-trader: leerronde mislukt: {e}')
@@ -2721,7 +2867,7 @@ class Handler(BaseHTTPRequestHandler):
                 part['live'] = live.get(part.get('recipeKey'), {})
                 entry = data['recipes'].get(part.get('recipeKey'))
                 if entry and part.get('stage') != 'geblokkeerd':
-                    part['liveCheck'] = live_check(part['recipeKey'], entry, part.get('costPct'))
+                    part['liveCheck'] = live_check(part['recipeKey'], entry, part.get('costPct'), model=part)
                     part['stage'] = agent_stage(entry, part['liveCheck'])
                 if entry:
                     # Resultaat per volatiliteit (eindtests): de bot handelt niet waar het recept verliest.

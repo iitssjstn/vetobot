@@ -35,8 +35,8 @@ def _ms(iso):
 
 
 def _close_at(ts, closes, t):
-    """Slotkoers van het laatste candle dat op tijdstip t begonnen was."""
-    j = bisect.bisect_right(ts, t) - 1
+    """Slotkoers van de laatste volledig gesloten uurcandle op t."""
+    j = bisect.bisect_right(ts, t - 3600_000) - 1
     return closes[j] if j >= 0 else None
 
 

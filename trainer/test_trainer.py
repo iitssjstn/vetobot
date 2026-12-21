@@ -742,7 +742,7 @@ class LiveAdmission(unittest.TestCase):
         iso = lambda ms: datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
         rows = [{'pct': 1.0, 'openedAt': iso(2 * h + 60_000), 'closedAt': iso(5 * h + 60_000)}, {'pct': 1.0, 'mkt': 9.0}]
         self.assertEqual(L.fill_market(rows, candles), 1)
-        self.assertAlmostEqual(rows[0]['mkt'], ((105 / 102 - 1) * 100 + 0) / 2)
+        self.assertAlmostEqual(rows[0]['mkt'], ((104 / 101 - 1) * 100 + 0) / 2)
         self.assertEqual(rows[1]['mkt'], 9.0, 'bestaande waarde blijft')
         wk = L.weeks(self.rows(n=30, days=20))
         self.assertGreaterEqual(len(wk), 3)
