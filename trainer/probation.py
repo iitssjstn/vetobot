@@ -81,9 +81,10 @@ def evaluate(pcts, expected, need, conf, since_ts, now_ts):
         return {**out, 'status': 'mislukt', 'decided': True,
                 'reason': (f'gemiddeld {_pct(mean)} per trade over {n} echte trades, terwijl de eindtest {_pct(expected)} beloofde; '
                            f'met {pc} zekerheid hooguit {_pct(upper)}: duidelijk slechter dan beloofd')}
-    if mean <= 0:
+    if upper is None or 2 * mean - upper <= 0:
         why = (f'gemiddeld {_pct(mean)} per trade over {n} echte trades (verwacht {_pct(expected)}); de bovengrens '
-               f'{_pct(upper)} ({pc}) laat nog toe dat het pech is, dus niet afgekeurd')
+               f'{_pct(upper)} ({pc}) laat nog toe dat het pech is, dus nog onvoldoende bewijs')
+        return {**out, 'status': 'proef', 'reason': why, 'decided': False}
     else:
         why = f'gemiddeld {_pct(mean)} per trade over {n} echte trades (verwacht {_pct(expected)})'
     return {**out, 'status': 'geslaagd', 'reason': why, 'decided': True}

@@ -196,7 +196,7 @@ class CostsAndBaseline(unittest.TestCase):
         i = next(k for k in range(lo, hi) if ma.valid[k])
         ret_a = (a[i + 1][4] / a[i][4] - 1) * 100 - 0.3
         self.assertAlmostEqual(res['byPair']['A/EUR']['totalPct'] / res['byPair']['A/EUR']['trades'],
-                               np.mean([(a[k + 1][4] / a[k][4] - 1) * 100 - 0.3 for k in range(i, hi - 1)]), places=6)
+                               np.mean([(a[k + 1][4] / a[k][4] - 1) * 100 - 0.3 for k in range(i, hi - H)]), places=6)
         mkt = agent.market_move([ma, mb], a[i][0], a[i + 1][0])
         self.assertAlmostEqual(mkt, ((a[i + 1][4] / a[i][4] - 1) * 100 + (b[i + 1][4] / b[i][4] - 1) * 100) / 2)
         self.assertLess(ret_a, (a[i + 1][4] / a[i][4] - 1) * 100, 'kosten afgetrokken')
