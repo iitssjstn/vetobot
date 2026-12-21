@@ -189,7 +189,7 @@ export function checkVersions({ trainer, now = Date.now() }) {
     return make('versions', 'warn', `Vooruittoets onvolledig. ${job.error}`);
   }
   if (job?.active === act.version && job.status === 'waiting') {
-    return make('versions', 'warn', `Vaste vergelijking van ${name} met ${job.key} tot ${job.until}.${probTxt}`);
+    return make('versions', 'warn', `Vaste vergelijking van ${name} met ${job.keys?.join(', ') || job.key} tot ${job.until}.${probTxt}`);
   }
   if (job?.active === act.version && job.status === 'failed') {
     return make('versions', 'warn', `Geen promotie. Ondergrens dagelijks verschil ${pp(job.result.lowerDelta)}. Uitgevoerde trades ${job.result.champion.trades} tegenover ${job.result.challenger.trades}.`);
@@ -345,10 +345,32 @@ export function verdict(checks) {
   return { level: 'warn', key: 'learning', text: VERDICTS.learning, detail: 'het resultaat is (nog) niet aantoonbaar beter dan de maand ervoor' };
 }
 
+export function lossSummary(trades, now) {
+  const groups = new Map();
+  for (const t of trades) {
+    const at = ts(t.closedAt);
+    if (!realAgentTrade(t) || !(at > now - LEARN_CHECK.trendDays * DAY && at <= now)
+        || !Number.isFinite(t.pnlEur) || t.pnlEur >= 0) continue;
+    const reason = /^AI-trader verkoopt/.test(t.exitReason) ? 'model'
+      : /stop/i.test(t.exitReason) ? 'stop'
+      : /^Tijdslimiet/.test(t.exitReason) ? 'tijdslimiet' : 'overig';
+    const key = (t.mode === 'live' ? 'live' : t.mode === 'paper' ? 'paper' : 'onbekend') + ' ' + reason;
+    const group = groups.get(key) ?? { count: 0, amount: 0 };
+    group.count++;
+    group.amount -= t.pnlEur;
+    groups.set(key, group);
+  }
+  return [...groups].sort((a,b) => b[1].amount-a[1].amount)
+    .map(([key,g]) => `${key} (${g.count}×) −€${g.amount.toFixed(2).replace('.', ',')}`).join(', ');
+}
+
 export function evaluate(input) {
   const now = input.now ?? Date.now();
   const x = { ...input, now };
   const checks = [checkTraining(x), checkFeedback(x), checkVersions(x), checkPractice(x), checkTrend(x), checkError(x)];
+  const losses = lossSummary(input.trades ?? [], now);
+  if (losses) checks.find(c => c.key === 'trend').text +=
+    ` Verliestrades per verkoopreden in de laatste ${LEARN_CHECK.trendDays} dagen, exclusief winnaars — ${losses}.`;
   const out = { at: new Date(now).toISOString(), checks, verdict: verdict(checks), thresholds: LEARN_CHECK };
   // Andere beurs: welke beurs, en wat er per beurs telt (Bitvavo: precies als vroeger, zonder deze velden).
   if (input.venue && input.venue !== 'bitvavo') {

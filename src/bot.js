@@ -1,3 +1,4 @@
+import { marketBlock } from './marketguard.js';
 import { marketIndicators } from './indicators.js';
 import { computeFeatures, predict, predictRaw, contributions, explain, positionFeatures, FEATURE_INFO, formatFeature, CANDLES_NEEDED, regimeOf, REGIME_LABEL } from './mlmodel.js';
 import { askVetoChain, askExitChain, testChain, listModels, writeSummaryChain } from './ai.js';
@@ -5,6 +6,7 @@ import { TIMEFRAME_MINUTES, fmtInterval, LIVE_MIN_STAKE_EUR } from './settings.j
 import { cleanSuggestions, currentValues, applySuggestions } from './suggest.js';
 import { fetchClosedCandles, fetchPrice, hasTradingKeys, isOrderRefusal, isNetworkError } from './exchange.js';
 import { checkEntry } from './risk.js';
+import { sample, buffer, exitBias } from './adaptive.js';
 import { Bandit } from './bandit.js';
 import { analyzeBook, bookProblem } from './orderbook.js';
 import { Journal, journalOptionsFromEnv, volRegimeOf, pickIndicators, ruleOf } from './journal.js';
@@ -1741,9 +1743,13 @@ export class Bot {
         buyersShare: book.buyersShare != null ? +book.buyersShare.toFixed(3) : null, depthBidEur: Math.round(book.depthBidEur), depthAskEur: Math.round(book.depthAskEur) };
     }
     // Live nooit blind kopen: kan het orderboek niet bekeken worden, dan niet kopen. Paper blijft zoals het was.
-    const thin = !book && this.broker.mode === 'live'
+    let thin = !book && this.broker.mode === 'live'
       ? `Orderboek niet beschikbaar: in live koop ik niet blind${bookError ? ` (${bookError.message})` : ''}`
       : bookProblem(book, { maxSpreadPct: risk.maxSpreadPct ?? 0, maxBookCostPct: risk.maxBookCostPct ?? 0 });
+    if (!thin && result.indicators?.agent && process.env.VETOBOT_MARKET_GUARD === '1') {
+      thin = await marketBlock({ pair, btc: this.btcPair, eth: this.venuePair('ETH/EUR'), book,
+        open: Object.keys(this.store.state.positions), fetch: p => this.#closed(p, '1h', 50) });
+    }
     if (thin) {
       if (this.tickStats) this.tickStats.blocked++;
       this.store.addDecision({ pair, signal: 'buy', outcome: 'blocked', reason: thin, indicators: result.indicators });
@@ -2042,7 +2048,7 @@ export class Bot {
     if (!ts) return null;
     const btc = pair === this.btcPair ? candles : await this.#closed(this.btcPair, tf, CANDLES_NEEDED).catch(() => null);
     const f = computeFeatures(candles, { btc, micro: this.getMicro?.(pair) });
-    return f ? { f, ts, close: candles.at(-1)[4], volRegime: volRegimeOf(candles) } : null;
+    return f ? { f, ts, candles, close: candles.at(-1)[4], volRegime: volRegimeOf(candles) } : null;
   }
 
   // Market Agent: marktfase van deze coin op 1h-candles (zelfde berekening als de leerserver).
@@ -2091,6 +2097,7 @@ export class Bot {
   async #agentSignal(pair, main) {
     const regime = await this.#marketRegime(pair);
     const choice = chooseForRegime(main, regime);
+    if (process.env.VETOBOT_MARKET_GUARD === '1' && choice.why === 'pauze') choice.agent = null;
     this.agentChoice ??= {};
     this.agentChoice[pair] = { regime, recipe: choice.agent?.recipeKey ?? null, why: choice.why };
     const pc = (v) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(2).replace('.', ',')}%`;
@@ -2108,7 +2115,7 @@ export class Bot {
             : `Ik gebruik het hoofdrecept ${choice.agent.recipeKey ?? ''}: voor deze marktfase is nog te weinig bewijs.`,
       !choice.agent ? 'reject' : null),
     ];
-    if (!choice.agent && this.#exploring(main)) return this.#agentBuy(pair, main, regime, choice, talk, { explore: 'pauze' });
+    if (!choice.agent && process.env.VETOBOT_MARKET_GUARD !== '1' && this.#exploring(main)) return this.#agentBuy(pair, main, regime, choice, talk, { explore: 'pauze' });
     if (!choice.agent) {
       const reason = `Strategy Agent: in een ${REGIME_LABEL[regime] ?? regime} handel ik niet, daar deed geen recept het beter dan de markt`;
       (this.agentReason ??= {})[pair] = reason;
@@ -2159,7 +2166,7 @@ export class Bot {
     return this.#journalDecision(pair, {
       kind: 'agent', outcome: 'rejected', stage, reason, timeframe: agent.timeframe, features: x?.f ?? null, regime: regime ?? null, volRegime: x?.volRegime ?? null,
       indicators: { agent: { recipe: agent.recipeKey ?? null, version: agent.meta?.trainedAt ?? null, timeframe: agent.timeframe,
-        expectedPct: Number.isFinite(qModel) ? +qModel.toFixed(3) : null, adjustedPct: Number.isFinite(q) ? +q.toFixed(3) : null, threshold: this.agentThreshold(agent), marketRegime: regime ?? null } },
+        expectedPct: Number.isFinite(qModel) ? +qModel.toFixed(3) : null, adjustedPct: Number.isFinite(q) ? +q.toFixed(3) : null, threshold: x?.threshold ?? this.agentThreshold(agent), marketRegime: regime ?? null } },
     });
   }
 
@@ -2358,6 +2365,10 @@ export class Bot {
       corr = this.versionCorrections.get(id);
     }
     const { q, adj } = correctedExpectation(qModel, pair, corr);
+    const adaptive = this.mode === 'paper' && process.env.VETOBOT_ADAPTIVE === '1';
+    const extra = adaptive ? buffer(sample(this.store.state.trades, agent.recipeKey, trainedAt, this.venue, Date.now())) : 0;
+    const threshold = this.agentThreshold(agent) + extra;
+    x.threshold = threshold;
     const nl = (v, d = 2) => `${v >= 0 ? '+' : ''}${v.toFixed(d).replace('.', ',')}`;
     const adjTxt = (Math.abs(adj) >= 0.005 ? ` (model ${nl(qModel)}%, ${adj > 0 ? 'bijgestuurd omhoog' : 'bijgestuurd omlaag'} met ${nl(adj)} door eigen trades)` : '') +
       (Math.abs(shift) >= 0.005 ? ` (met de kosten van ${this.venueLabel}: ${nl(venueCostPct(agent, pair, this.venue, this.risk.slippagePct)).replace('+', '')}% per ronde)` : '');
@@ -2367,13 +2378,13 @@ export class Bot {
     const explore = this.#exploring(agent);
     if (opts.explore) {
       // Strategy-pauze, maar het recept wilde wel kopen: een echte (afgewezen) kans.
-      if (opts.explore === 'pauze' && q > this.agentThreshold(agent)) {
+      if (opts.explore === 'pauze' && q > threshold) {
         await this.#journalAgent(pair, agent, regime, x, qModel, q, 'pauze', `Strategy Agent: in een ${REGIME_LABEL[regime] ?? regime} handel ik niet, daar deed geen recept het beter dan de markt`);
       }
       return (await this.#exploreBuy(pair, agent, regime, x, q, talk, opts.explore))
         ?? { buy: false, reason: `Strategy Agent: in een ${REGIME_LABEL[regime] ?? regime} handel ik niet (de verkenner liet deze kans ook liggen)` };
     }
-    if (!opts.explore) this.#whyNot(Array.isArray(agent.coins) && agent.coins.length && !agent.coins.includes(pair) ? 'coin' : q <= this.agentThreshold(agent) ? 'drempel' : null, q, this.agentThreshold(agent));
+    if (!opts.explore) this.#whyNot(Array.isArray(agent.coins) && agent.coins.length && !agent.coins.includes(pair) ? 'coin' : q <= threshold ? 'drempel' : null, q, threshold);
     if (Array.isArray(agent.coins) && agent.coins.length && !agent.coins.includes(pair)) {
       const e = explore ? await this.#exploreBuy(pair, agent, regime, x, q, talk, 'coin') : null;
       if (e) return e;
@@ -2381,23 +2392,31 @@ export class Bot {
       this.agentReason[pair] = reason;
       return { buy: false, reason };
     }
-    if (q <= this.agentThreshold(agent)) {
+    if (q <= threshold) {
       const e = explore ? await this.#exploreBuy(pair, agent, regime, x, q, talk, 'drempel') : null;
       if (e) return e;
-      const reason = `AI-trader (${tf}): verwacht ${nl(q)}% na kosten${adjTxt}, ik koop pas boven ${nl(this.agentThreshold(agent))}%${this.#thrNote(agent)}`;
+      const reason = `AI-trader (${tf}): verwacht ${nl(q)}% na kosten${adjTxt}, ik koop pas boven ${nl(threshold)}%${this.#thrNote(agent)}`;
       this.agentReason[pair] = reason;
-      (this.agentNotes ??= []).push({ pair, q, thr: this.agentThreshold(agent), tf });
+      if (adaptive && q >= threshold - .25) {
+        this.lastNearMiss ??= new Map();
+        const key = JSON.stringify([this.venue, pair, agent.recipeKey, trainedAt]);
+        if (this.lastNearMiss.get(key) !== x.ts) {
+          this.lastNearMiss.set(key, x.ts);
+          await this.#journalAgent(pair, agent, regime, x, qModel, q, 'drempel', reason);
+        }
+      }
+      (this.agentNotes ??= []).push({ pair, q, thr: threshold, tf });
       return { buy: false, reason };
     }
     const why = Bot.explainReg(agent.entry, x.f);
     const whyTxt = why.length ? ` Vooral door: ${why.slice(0, 3).map((w) => `${w.label} ${w.text} (${w.effect > 0 ? '+' : ''}${w.effect.toFixed(2).replace('.', ',')})`).join(', ')}.` : '';
-    talk.push(Bot.say('aitrader', 'AI-trader', `Ik wil ${pair} kopen: ik verwacht ${nl(q)}% na kosten${x.adjTxt} (ik koop vanaf ${nl(this.agentThreshold(agent))}%${this.#thrNote(agent)}, ${tf}-candles).${whyTxt}`));
+    talk.push(Bot.say('aitrader', 'AI-trader', `Ik wil ${pair} kopen: ik verwacht ${nl(q)}% na kosten${x.adjTxt} (ik koop vanaf ${nl(threshold)}%${this.#thrNote(agent)}, ${tf}-candles).${whyTxt}`));
     if (!this.agentAllowed(agent)) {
       const blocked = agent.stage === 'geblokkeerd';
       const why = blocked ? 'mijn recept is te riskant (te diepe terugval in de test), daar handel ik niet mee'
         : this.mode === 'live' ? this.#liveBlockedWhy(agent)
           : 'oefenen in paper staat uit';
-      this.#whyNot('toelating', q, this.agentThreshold(agent));
+      this.#whyNot('toelating', q, threshold);
       const reason = `AI-trader (${tf}): ik zie een kans (${nl(q)}% verwacht), maar ${why}`;
       this.agentReason[pair] = reason;
       this.think(`Ik zie een kans bij ${pair}: ik verwacht ${nl(q)}% na kosten.${whyTxt} Maar ${why}.`, pair, 'info');
@@ -2427,7 +2446,7 @@ export class Bot {
         if (alt.timeframe === tf) delete this.agentTs[key];
         return this.#agentBuy(pair, alt, regime, { ...choice, why: 'volatiliteit' }, talk, { ...opts, volTried: tried });
       }
-      this.#whyNot('volatiliteit', q, this.agentThreshold(agent));
+      this.#whyNot('volatiliteit', q, threshold);
       const reason = `Strategy Agent: in ${VOL_LABEL[vol]} verloor dit recept (${lossTxt})`;
       this.agentReason[pair] = reason;
       this.think(`Ik zie een kans bij ${pair} (${nl(q)}% verwacht), maar in ${VOL_LABEL[vol]} verloor dit recept in de eindtest (${lossTxt}). Ik koop niet.`, pair, 'warn');
@@ -2450,7 +2469,7 @@ export class Bot {
       risk.notes = risk.notes.filter((n) => !/^halve inzet/.test(n)).concat('je eigen inzet (kleiner kopen staat bij jou uit)');
     }
     if (risk.block) {
-      this.#whyNot(risk.kind ?? 'risico', q, this.agentThreshold(agent));
+      this.#whyNot(risk.kind ?? 'risico', q, threshold);
       const reason = `Risk Agent: ${risk.block}`;
       this.agentReason[pair] = reason;
       this.think(`Ik zie een kans bij ${pair} (${nl(q)}% verwacht), maar de Risk Agent houdt me tegen: ${risk.block}.`, pair, 'warn');
@@ -2462,27 +2481,27 @@ export class Bot {
       return { buy: false, reason };
     }
     this.agentReason[pair] = null;
-    this.#whyNot('wil kopen', q, this.agentThreshold(agent));
+    this.#whyNot('wil kopen', q, threshold);
     talk.push(Bot.say('risk', 'Risk Agent', `Akkoord. ${risk.notes.length ? `${risk.notes.join('; ')}. ` : 'Volle inzet. '}` +
       `${lossStreak(this.store.state.trades)} verlies(zen) op rij van de AI-trader; geen pauze nodig.`, 'approve'));
     // Hoeveel zet hij in? Tussen jouw inzet en je maximale inzet, naar vertrouwen.
     const er = this.entryRisk();
     const size = Number(this.strategy.agentSizing ?? 1) === 1 && er.maxStakeEur > er.stakeEur && (risk.stakeFactor ?? 1) >= 1
-      ? sizeStake({ base: er.stakeEur, max: er.maxStakeEur, q, threshold: this.agentThreshold(agent), choiceWhy: choice?.why, trades: this.store.state.trades })
+      ? sizeStake({ base: er.stakeEur, max: er.maxStakeEur, q, threshold: threshold, choiceWhy: choice?.why, trades: this.store.state.trades })
       : null;
     if (size) {
       talk.push(Bot.say('risk', 'Inzet', `Ik zet ${fmtEur(size.stake)} in (jouw inzet ${fmtEur(er.stakeEur)}, maximaal ${fmtEur(er.maxStakeEur)}): ${size.notes.join('; ')}.`));
     }
     this.lastFeatures[pair] = { ts: x.ts, timeframe: tf, features: x.f, prob: null, at: Date.now() };
     const phase = regime ? ` Markt: ${REGIME_LABEL[regime]}${choice?.why === 'best' ? ', en dit recept doet het daar het best' : ''}.` : '';
-    this.think(`Ik koop ${pair}: ik verwacht ${nl(q)}% na kosten${adjTxt} (ik koop vanaf ${nl(this.agentThreshold(agent))}%).${whyTxt}${phase}` +
+    this.think(`Ik koop ${pair}: ik verwacht ${nl(q)}% na kosten${adjTxt} (ik koop vanaf ${nl(threshold)}%).${whyTxt}${phase}` +
       `${risk.notes.length ? ` Risk Agent: ${risk.notes.join('; ')}.` : ''} Wanneer ik verkoop beslis ik zelf, elke ${tf}-candle opnieuw.`, pair, 'doing');
     return {
       buy: true, why, regime: regime ?? regimeOf(x.f), talk,
-      reason: `AI-trader (${tf}): verwacht ${nl(q)}% na kosten (drempel ${nl(this.agentThreshold(agent))}%)`,
+      reason: `AI-trader (${tf}): verwacht ${nl(q)}% na kosten (drempel ${nl(threshold)}%)`,
       plan: { timeframe: tf, recipe: agent.recipeKey ?? null, expectedPct: +(x.qModel ?? q).toFixed(3), adjustedPct: +q.toFixed(3), version: agent.meta?.trainedAt ?? null, safetyStopPct: agent.safetyStopPct,
         maxHoldMinutes: agent.maxHoldCandles * tfMs / 60000, entryClose: x.close, marketRegime: regime, stakeFactor: risk.stakeFactor,
-        threshold: this.agentThreshold(agent), volRegime: x.volRegime ?? null,
+        threshold: threshold, volRegime: x.volRegime ?? null,
         ...(size && size.stake > er.stakeEur ? { sizeEur: size.stake, sizeFactor: size.factor } : {}) },
     };
   }
@@ -2509,7 +2528,10 @@ export class Bot {
     a.lastTs = x.ts;
     const held = Math.max(0, Math.round((Date.now() - new Date(position.openedAt).getTime()) / tfMs));
     const pf = positionFeatures(position.entryPrice, x.close, position.highest, held);
-    const q = predictRaw(agent.exit, { ...x.f, ...pf });
+    const cutoff = Math.min(Date.now(), x.ts + tfMs);
+    const bias = this.mode === 'paper' && process.env.VETOBOT_ADAPTIVE === '1'
+      ? exitBias(sample(this.store.state.trades, a.recipe, a.version, this.venue, cutoff), pair, x.candles, tfMs, cutoff) : 0;
+    const q = predictRaw(agent.exit, { ...x.f, ...pf }) + bias;
     const nl = (v, d = 2) => `${v >= 0 ? '+' : ''}${v.toFixed(d).replace('.', ',')}`;
     // Geduld uit het recept (zelf uitgezocht op de leerserver): minstens zoveel candles vasthouden,
     // en pas verkopen als de verwachting van langer vasthouden onder -marge % zakt. De noodstop werkt altijd.

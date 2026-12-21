@@ -21,7 +21,7 @@ const DAY = 86400000;
 
 export const KINDS = ['agent', 'rules', 'explore', 'arm'];
 export const OUTCOMES = ['accepted', 'rejected'];
-export const STAGES = ['toelating', 'risk', 'pauze', 'risicoregels', 'orderboek', 'ai-veto', 'approved', 'not-filled', 'error'];
+export const STAGES = ['drempel', 'toelating', 'risk', 'pauze', 'risicoregels', 'orderboek', 'ai-veto', 'approved', 'not-filled', 'error'];
 // Afwijzingen waarvan we achteraf kunnen zeggen of ze terecht waren (niet-gevuld en fouten niet:
 // daar besliste niemand "nee").
 const REJECT_STAGES = new Set(['toelating', 'risk', 'pauze', 'risicoregels', 'orderboek', 'ai-veto']);
@@ -308,7 +308,8 @@ export class Journal {
       const at = toMs(d.at) ?? Date.now();
       const kind = KINDS.includes(d.kind) ? d.kind : 'rules';
       const outcome = OUTCOMES.includes(d.outcome) ? d.outcome : 'rejected';
-      const stage = STAGES.includes(d.stage) ? d.stage : 'error';
+      const nearMiss = kind === 'agent' && d.mode === 'paper' && outcome === 'rejected' && process.env.VETOBOT_ADAPTIVE === '1';
+      const stage = STAGES.includes(d.stage) && (d.stage !== 'drempel' || nearMiss) ? d.stage : 'error';
       const ai = d.ai ?? null;
       // Alles wordt hier meteen naar tekst omgezet: wat er later met de objecten gebeurt, verandert de beslissing niet.
       const r = db.prepare(`INSERT INTO decisions (at, mode, pair, timeframe, price, kind, outcome, stage, reason, features, indicators, book, ai, rule,
@@ -466,6 +467,7 @@ export class Journal {
       const since = now - Math.max(0, Number(days) || 60) * DAY;
       const m = mode ?? null;
       const stages = [...REJECT_STAGES];
+      if (mode === 'paper' && process.env.VETOBOT_ADAPTIVE === '1') stages.push('drempel');
       const rows = db.prepare(`SELECT d.id, d.at, d.pair, d.recipe, d.timeframe, d.regime, d.stage, d.expected_pct, d.rule, l.horizon_min, l.ret_pct
         FROM decisions d JOIN labels l ON l.decision_id = d.id
         WHERE d.kind = 'agent' AND d.outcome = 'rejected' AND d.stage IN (${stages.map(() => '?').join(', ')})

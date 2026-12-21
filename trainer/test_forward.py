@@ -4,7 +4,11 @@ import unittest
 from unittest.mock import patch
 import agent
 import forward
-import server
+import os
+
+_test_data = tempfile.TemporaryDirectory()
+with patch.dict(os.environ, DATA_DIR=_test_data.name):
+    import server
 
 START = 1000*forward.DAY
 SET = dict(slots=1, default=.5, costs={}, confidence=.95, factor=1.25, stop=2.5, trigger=3, give=30, gap=1)
