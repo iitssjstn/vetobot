@@ -61,3 +61,22 @@ test('dashboardkaarten passen op mobiel en desktop met gesimuleerde trades', {sk
     assert.ok(dom.includes('data-layout="ok"'), 'breedte '+width);
   }
 });
+
+test('Amsterdamse tijd, resterende duur, neutrale tussenstand en afgewezen model',()=>{
+  const box={insertAdjacentHTML(_,v){this.innerHTML+=v;}};
+  const api=vm.runInNewContext(helpers+';({drawTrial,trialTime,trialRemaining})',{$:()=>box});
+  const day=86400000, start=Date.UTC(2026,11,22);
+  assert.match(api.trialTime(start),/01:00/);
+  assert.match(api.trialTime(Date.UTC(2026,6,1)),/02:00/);
+  assert.equal(api.trialRemaining(start+day,start),'Nog 1 dag');
+  const f={id:'a',active:7,status:'waiting',start,end:start+28*day,keys:['A','B'],
+    preview:{end:start+day,rows:[{net:0},{key:'A',net:.4},{key:'B',net:-.3}]}};
+  api.drawTrial({active:7,forward:f},start+day);
+  assert.match(box.innerHTML,/Nog 27 dagen/);
+  assert.match(box.innerHTML,/Uitdager 2/);
+  assert.doesNotMatch(box.innerHTML,/geslaagd/i);
+  const last={...f,status:'failed',result:{champion:{net:1}},comparisons:[{key:'X',reasons:['<fout>']}]};
+  api.drawTrial({active:8,lastForward:last});
+  assert.match(box.innerHTML,/&lt;fout&gt;/);
+  assert.doesNotMatch(box.innerHTML,/Tussenstand/);
+});

@@ -1917,8 +1917,13 @@ class PromotionGate(GateBase):
         self.assertEqual(d, 'promoted', 'register kapot: toch gepubliceerd')
         self.assertEqual(self.published(), (A_key(RA), 'a1'))
         self.assertTrue(any('Modelregister' in m and 'mislukt' in m for m in self.logs))
-        with mock.patch.object(s, 'recipe_metrics', side_effect=RuntimeError('rekenfout')):
+        import io
+        from contextlib import redirect_stderr
+        trace = io.StringIO()
+        with mock.patch.object(s, 'recipe_metrics', side_effect=RuntimeError('rekenfout')), redirect_stderr(trace):
             d, why = self.finish(RB, 'b1', RP(edge=0.4))
+        self.assertEqual(trace.getvalue().count('Traceback (most recent call last)'), 1)
+        self.assertTrue(trace.getvalue().rstrip().endswith('ValueError: onvolledige modelvergelijking'))
         self.assertEqual(d, 'kept', 'beoordelen mislukt: het actieve model blijft')
         self.assertEqual(self.published(), (A_key(RA), 'a1'))
 

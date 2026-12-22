@@ -20,15 +20,18 @@ def bounds(a, b, confidence):
     return [float(np.quantile(z[idx].mean(axis=1), 1-confidence)) for z in (y-x, y)]
 
 
-def replay(model, fetch, start, settings):
+def replay(model, fetch, start, settings, *, preview_days=None):
     """Market op volgende open, bestaande stop vóór nieuwe top, slotwaardering per UTC-dag."""
     tf = model['timeframe']
     step = agent.TF_MIN[tf]*60000
-    end = start + DAYS*DAY
+    span = DAYS if preview_days is None else preview_days
+    if not 1 <= span <= DAYS:
+        raise ValueError('ongeldige periode')
+    end = start + span*DAY
     days = math.ceil((end-start + (WARMUP+10)*step)/DAY)+1
     def candles(pair):
         c = [r for r in fetch(pair, tf, days) if start-(WARMUP+10)*step <= r[0] < end]
-        if len(c) != WARMUP+10+DAYS*DAY//step or any(
+        if len(c) != WARMUP+10+span*DAY//step or any(
                 r[0] != start+(i-WARMUP-10)*step or not all(math.isfinite(v) for v in r)
                 or min(r[1:5]) <= 0 for i, r in enumerate(c)):
             raise ValueError(f'onvolledige candles {pair} {tf}')
@@ -58,12 +61,12 @@ def replay(model, fetch, start, settings):
         cash += proceeds
         returns.append(100*(proceeds/p['stake']-1))
     first = WARMUP+10
-    last = first + DAYS*DAY//step - 1
+    last = first + span*DAY//step - 1
     for i in range(first, last+1):
         for pair, p in list(opened.items()):
             if p['exit']:
                 sell(pair, markets[pair].c[i][1])
-        if i > first and i < last:
+        if i > first and (i < last or span < DAYS):
             for pair, m in markets.items():
                 if len(opened) >= slots:
                     break
@@ -82,7 +85,7 @@ def replay(model, fetch, start, settings):
             if low <= p['floor']:
                 sell(pair, min(o, p['floor']))
                 continue
-            if i == last:
+            if i == last and span == DAYS:
                 sell(pair, close)
                 continue
             held = i-p['since']+1
@@ -109,13 +112,24 @@ def replay(model, fetch, start, settings):
         if (i-first+1)*step % DAY == 0:
             daily.append(float(100*(equity/previous-1)))
             previous = equity
-    return dict(days=daily, trades=len(returns), drawdown=float(dd), net=float(cash-100),
+    return dict(days=daily, trades=len(returns), drawdown=float(dd), net=float(equity-100),
                 wins=sum(max(r, 0) for r in returns), losses=sum(max(-r, 0) for r in returns))
 
 
 def compare(a, b, settings):
     delta, absolute = bounds(a['days'], b['days'], settings['confidence'])
-    passed = (min(a['trades'], b['trades']) >= 30 and delta > 0 and absolute > 0
-              and b['net'] > max(0, a['net']) and b['drawdown'] <= min(25, max(1, a['drawdown'])*settings['factor'])
-              and b['wins']*a['losses'] >= a['wins']*b['losses'])
-    return dict(passed=bool(passed), lowerDelta=delta, lowerNet=absolute, champion=a, challenger=b)
+    limit = min(25, max(1, a['drawdown'])*settings['factor'])
+    reasons = []
+    if min(a['trades'], b['trades']) < 30:
+        reasons.append('Minstens één model heeft minder dan 30 gesloten trades.')
+    if not delta > 0:
+        reasons.append('Het voordeel boven het huidige model is onvoldoende aangetoond.')
+    if not absolute > 0:
+        reasons.append('Een positief dagrendement na kosten is onvoldoende aangetoond.')
+    if not b['net'] > max(0, a['net']):
+        reasons.append('Het nettoresultaat moet positief én hoger dan dat van het huidige model zijn.')
+    if not b['drawdown'] <= limit:
+        reasons.append(f"De terugval overschrijdt de grens van {limit:.2f}%.".replace('.', ',', 1))
+    if not b['wins']*a['losses'] >= a['wins']*b['losses']:
+        reasons.append('De winstfactor is lager dan die van het huidige model.')
+    return dict(passed=not reasons, reasons=reasons, lowerDelta=delta, lowerNet=absolute, champion=a, challenger=b)

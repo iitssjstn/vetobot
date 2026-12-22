@@ -1669,12 +1669,50 @@ def forward_choice(active, version, board, data, cfg, cooling, th):
     return None, 'nog geen kandidaat voor vooruittoets'
 
 
+def _forward_preview(job, now):
+    """Alleen voor weergave. Geen eindtoets, publicatie of wijziging van de vaste modellen."""
+    import forward
+    days = (now - job['start']) // forward.DAY
+    if not 1 <= days < forward.DAYS:
+        return
+    end = job['start'] + days*forward.DAY
+    prev = read_json('forward-preview.json', {})
+    if prev.get('id') == job['id'] and prev.get('end') == end and (
+            not prev.get('error') or now < prev['retryAfter']):
+        return
+    preview = dict(id=job['id'], end=end, days=days)
+    try:
+        frozen = read_json('forward-models.json', {})
+        keys = job.get('keys') or [job['key']]
+        models = [frozen['champion'], frozen['challenger'], *frozen.get('others', [])]
+        if frozen.get('id') != job['id'] or len(models) != len(keys)+1:
+            raise ValueError('Vaste modellen onvolledig')
+        def fetch(pair, tf, count):
+            return trainer.fetch_candles(pair, tf, count, cache_dir=os.path.join(DATA, 'preview-candles'),
+                                         now_ms=end)
+        rows = []
+        for key, model in zip([None, *keys], models):
+            r = forward.replay(model, fetch, job['start'], job['settings'], preview_days=days)
+            rows.append(dict(key=key, net=r['net'], trades=r['trades'], drawdown=r['drawdown']))
+        preview['rows'] = rows
+    except Exception as exc:
+        log(f'Tussenstand niet beschikbaar: {exc}')
+        preview.update(error='Geen volledige tussenstand. De trainer probeert het later opnieuw.',
+                       retryAfter=now+3600000)
+    with publish_lock:
+        current = read_json('forward.json', {})
+        if current.get('id') == job['id'] and current.get('status') == 'waiting':
+            write_json('forward-preview.json', preview)
+
+
 def forward_work():
     """Buiten publish_lock ophalen en rekenen. Eén eindbeslissing, geen tussentijds toetsen."""
     import forward
     job = read_json('forward.json', {})
     now = int(time.time()*1000)
-    if job.get('status') != 'waiting' or now < job['end'] or now < job.get('retryAfter', 0):
+    if job.get('status') == 'waiting' and now < job['end']:
+        return _forward_preview(job, now)
+    if job.get('status') != 'waiting' or now < job.get('retryAfter', 0):
         return
     models = read_json('forward-models.json', {})
     def fetch(pair, tf, days):
@@ -1695,7 +1733,9 @@ def forward_work():
         winner = max(range(len(results)), key=lambda i: (results[i]['passed'], results[i]['lowerDelta']))
         result = results[winner]
         job.update(winner=winner, key=keys[winner], trainedAt=challengers[winner]['meta']['trainedAt'],
-                   comparisons=[dict(key=k, passed=r['passed'], lowerDelta=r['lowerDelta'])
+                   comparisons=[dict(key=k, passed=r['passed'], lowerDelta=r['lowerDelta'],
+                                     reasons=r.get('reasons', []),
+                                     **{field: r.get('challenger', {}).get(field) for field in ('net','trades','drawdown')})
                                 for k,r in zip(keys, results)])
         job.update(status='passed' if result['passed'] else 'failed', result=result,
                    retryAfter=now+forward.DAY, error=None)
@@ -2003,6 +2043,10 @@ def registry_info():
         job = read_json(filename, {})
         if job:
             out[field] = job
+            if field == 'forward' and job.get('status') == 'waiting':
+                preview = read_json('forward-preview.json', {})
+                if preview.get('id') == job.get('id') and job.get('id'):
+                    out[field] = {**job, 'preview': preview}
     _safe(lambda: registry_practice(reg, out['versions']), 'praktijkresultaten berekenen')
     out['cooldowns'] = _safe(lambda: active_cooldowns(reg), 'afkoelperiodes lezen', {}) or {}
     _safe(lambda: add_registry_venues(out), 'cijfers per beurs toevoegen')
@@ -2704,6 +2748,7 @@ def cleanup_files(now=None):
     removed = 0
     subs = [(venues.data_dir(DATA, sub, v), days) for v in venues.VENUES for sub, days in (('features', 14), ('candles', 30))]
     subs.append((path('forward-candles'), 35))
+    subs.append((path('preview-candles'), 35))
     for d, days in subs:
         if not os.path.isdir(d):
             continue
