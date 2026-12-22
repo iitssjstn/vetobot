@@ -156,11 +156,14 @@ export class Users {
   }
 
   // ---------- Uitnodigingen ----------
-  createInvite(createdBy, note = '') {
+  createInvite(createdBy, note = '', role = 'user') {
+    if (this.get(createdBy)?.role !== 'admin') throw new Error('Alleen de admin kan uitnodigen');
+    if (!['user', 'monitor'].includes(role)) throw new Error('Onbekende gebruikersrol');
     const code = crypto.randomBytes(9).toString('base64url');
     const invite = {
       id: `i_${crypto.randomBytes(4).toString('hex')}`,
       codeHash: sha(code),
+      role,
       note: String(note).slice(0, 60),
       createdBy,
       createdAt: new Date().toISOString(),
@@ -177,7 +180,7 @@ export class Users {
     const { codeHash, ...rest } = i;
     void codeHash;
     const usedBy = i.usedBy ? this.get(i.usedBy)?.username ?? 'verwijderd' : null;
-    return { ...rest, usedBy, expired: !i.usedBy && new Date(i.expiresAt).getTime() < Date.now() };
+    return { ...rest, role: i.role === 'monitor' ? 'monitor' : 'user', usedBy, expired: !i.usedBy && new Date(i.expiresAt).getTime() < Date.now() };
   }
 
   listInvites() {
@@ -196,15 +199,20 @@ export class Users {
     return inv;
   }
 
+  inviteRole(code) {
+    const inv = this.#findInvite(code);
+    return inv ? (inv.role === 'monitor' ? 'monitor' : 'user') : null;
+  }
+
   checkInvite(code) {
-    return Boolean(this.#findInvite(code));
+    return Boolean(this.inviteRole(code));
   }
 
   register({ code, username, password }, ip) {
     this.#checkLock(ip);
     const inv = this.#findInvite(code);
     if (!inv) this.#fail(ip, 'Deze uitnodiging is ongeldig, al gebruikt of verlopen');
-    const user = this.#addUser({ username, password, role: 'user' });
+    const user = this.#addUser({ username, password, role: inv.role === 'monitor' ? 'monitor' : 'user' });
     inv.usedBy = user.id;
     inv.usedAt = new Date().toISOString();
     this.#write();

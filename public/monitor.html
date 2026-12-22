@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>vetobot · Monitoring</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui,sans-serif;background:#101116;color:#e3e5ee;--bg:#181a22;--line:#30323d;--muted:#a0a5b6;--accent:#a99aff}
+*{box-sizing:border-box}body{margin:0}main{max-width:1250px;margin:auto;padding:24px}header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px}h1{font-size:23px;margin:0}h2{font-size:16px;margin:0 0 12px}p{margin:4px 0;color:var(--muted)}button{background:#242632;border:1px solid var(--line);border-radius:8px;color:inherit;padding:9px 14px;cursor:pointer}button:focus-visible{outline:2px solid var(--accent)}.badge{color:var(--accent);border:1px solid #514878;background:#28213e;border-radius:20px;padding:3px 9px;font-size:12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:12px}.panel{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0;margin-bottom:12px}.metric{font-size:28px;font-weight:650;font-variant-numeric:tabular-nums}.muted{color:var(--muted)}.good{color:#51d2a3}.bad{color:#f37f84}.warn{color:#efb870}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}th{font-size:12px;color:var(--muted);font-weight:500}td{font-variant-numeric:tabular-nums}details summary{cursor:pointer;font-weight:650}details[open] summary{margin-bottom:12px}dl{display:grid;grid-template-columns:1fr 1fr;gap:7px 12px;margin:0}dt{color:var(--muted)}dd{margin:0;text-align:right;overflow-wrap:anywhere}#notice{margin:0 0 12px;min-height:20px}a{color:var(--accent)}@media(max-width:600px){main{padding:12px}h1{font-size:20px}}
+</style></head><body><main>
+<header><div><h1>vetobot · Monitoring <span class="badge">Alleen lezen</span></h1><p>Bot van de beheerder · <span id="mode">–</span></p></div><div><button id="refresh">Vernieuwen</button> <button id="logout">Uitloggen</button></div></header>
+<p id="notice" role="status">Gegevens ophalen…</p>
+<div id="content" hidden>
+<div class="grid" id="metrics"></div>
+<div class="grid"><section class="panel"><h2>AI &amp; trainer</h2><dl id="trainer"></dl></section><section class="panel"><h2>Botstatus &amp; koopblokkades</h2><dl id="health"></dl></section></div>
+<section class="panel"><h2>Leerkwaliteit</h2><dl id="learning"></dl></section>
+<section class="panel"><h2>Resultaten (afzonderlijk)</h2><div class="scroll" id="results"></div><p>Virtuele verkennertrades worden niet opgeteld bij de portefeuille. Historische uitgevoerde verkennertrades tellen wel mee in het totaal.</p></section>
+<section class="panel"><h2>Modelvergelijking</h2><dl id="comparison"></dl><div class="scroll" id="versions"></div></section>
+<details class="panel"><summary>Handels- en leerinstellingen</summary><dl id="settings"></dl></details>
+<details class="panel"><summary>Open posities</summary><div class="scroll" id="positions"></div></details>
+<details class="panel"><summary>Laatste 100 afgesloten trades</summary><div class="scroll" id="trades"></div></details>
+<details class="panel"><summary>Laatste 100 AI-signalen</summary><div class="scroll" id="signals"></div></details>
+<details class="panel"><summary>Recepten (eerste 30 uit de ranglijst)</summary><div class="scroll" id="recipes"></div></details>
+</div></main>
+<script type="module">
+const $=id=>document.getElementById(id);
+const fmt=(x,n=2)=>Number.isFinite(x)?x.toLocaleString('nl-NL',{maximumFractionDigits:n}):'–';
+const pct=x=>Number.isFinite(x)?fmt(x)+'%':'–';
+const eur=x=>Number.isFinite(x)?'€ '+fmt(x):'–';
+const when=x=>x?new Date(x).toLocaleString('nl-NL'):'–';
+const yn=x=>x==null?'–':x?'Aan':'Uit';
+const el=(tag,value,cls)=>{const e=document.createElement(tag);e.textContent=value??'–';if(cls)e.className=cls;return e};
+function kv(id,rows){const root=$(id);root.replaceChildren();for(const [k,v] of rows)root.append(el('dt',k),el('dd',v))}
+function table(id,headers,rows){const root=$(id);root.replaceChildren();if(!rows.length){root.append(el('p','Nog geen gegevens.'));return}const t=el('table'),h=el('thead'),r=el('tr');headers.forEach(x=>r.append(el('th',x)));h.append(r);t.append(h);const b=el('tbody');rows.forEach(row=>{const tr=el('tr');row.forEach(v=>tr.append(el('td',v)));b.append(tr)});t.append(b);root.append(t)}
+function metrics(s){const root=$('metrics');root.replaceChildren();for(const [k,v,sub] of [['Portefeuille',eur(s.portfolioEur),'Vrij '+eur(s.balanceEur)],['Afgesloten resultaat',eur(s.allTrades.realizedEur),fmt(s.allTrades.trades,0)+' trades'],['AI-trader',pct(s.agentTrades.avgPct),fmt(s.agentTrades.trades,0)+' afgesloten trades'],['Open posities',s.positions.length+' / '+fmt(s.settings.maxOpenTrades,0),'Inzet '+eur(s.settings.stakeEur)]]){const p=el('section',null,'panel');p.textContent='';p.append(el('div',k,'muted'),el('div',v,'metric'),el('p',sub));root.append(p)}}
+function render(s){
+  const t=s.trainer,a=t.agent,f=t.forward,active=t.versions.find(v=>v.active||v.version===t.active),w=s.whyNot;
+  $('mode').textContent=(s.mode??'–').toUpperCase()+' · '+(s.exchange??'–');metrics(s);
+  kv('trainer',[['Status',!t.available?'Niet beschikbaar':!a?.enabled?'Uit':a.busy?'Leert':'Wacht'],['Rondes',fmt(a?.rounds,0)],['Recepten',fmt(a?.tried,0)+' / '+fmt(a?.possible,0)],['Volgende ronde',when(a?.nextAt)],['Actief model',t.active==null?'–':'v'+t.active],['Actief recept',s.model?.recipe],['Trainingskosten',pct(a?.cost?.configured)],['Gemeten kosten AI-trader',pct(s.agentTrades.measuredCostPct)],['Feedback in wachtrij',fmt(t.feedbackQueued,0)],['Feedbackfout',t.feedbackError?'Ja':'Nee']]);
+  kv('health',[['Gezondheid',s.health.level],['Laatste check',when(s.lastTickAt)],['Laatste geslaagde check',when(s.health.lastTickOkAt)],['Laatste positiebewaking',when(s.health.lastWatchOkAt)],['Opeenvolgende fouten',fmt(s.health.consecutiveErrors,0)],['Volgende check',when(s.nextTickAt)],['Checkinterval',fmt(s.checkIntervalMinutes*60,0)+' sec'],['Problemen',s.health.problems.map(p=>p.key).join(', ')||'Geen'],['Koopdrempel',pct(s.model?.threshold)],['Hoogste onder drempel',pct(w.bestBelow.q)],['Aantal beoordelingen',fmt(w.total,0)],...w.counts.map(r=>[r.kind?.replaceAll('_',' ')??'–',fmt(r.count,0)])]);
+  kv('learning',[['Oordeel',s.learning?.verdict],...(s.learning?.checks??[]).map(c=>[c.key,c.status])]);
+  table('results',['Groep','Trades','Gem. na kosten','Winrate','Verwacht','Voorspelfout (pp)','EUR'],[['Alle afgesloten trades',s.allTrades],['AI-trader',s.agentTrades],['AI-trader laatste 24u',s.agentLast24h],['Virtuele verkenner',s.explorer],['Historische uitgevoerde verkennertrades',s.legacyExplorer]].map(([label,r])=>[label,fmt(r.trades,0),pct(r.avgPct),pct(r.winRate),pct(r.expectedPct),fmt(r.predictionError),eur(r.realizedEur)]));
+  kv('comparison',[['Vooruittoets',f?.incomplete?'Onvolledig':f?.status??'–'],['Start',when(f?.start)],['Einde',when(f?.end)],['Uitdagers',f?.challengers?.join(', ')||'–'],['Proefperiode',active?.probation?.status??'–'],['Trades op proef',fmt(active?.probation?.trades,0)+' / '+fmt(active?.probation?.need,0)],['Laatste afgeronde toets',t.lastForward?.status],['Vastgezette versie',t.pinned]]);
+  table('versions',['Versie','Recept','Eindtest per trade','Profit factor','Max. terugval','Trades'],t.versions.map(v=>['v'+v.version+(v.active?' · actief':''),v.recipe,pct(v.test.avgPct),fmt(v.test.profitFactor),pct(v.test.maxDrawdownPct),fmt(v.test.trades,0)]));
+  kv('settings',[['Candle-tijd bot',s.settings.timeframe],['Candle-tijd model',s.model?.timeframe],['Inzet',eur(s.settings.stakeEur)],['Max. open trades',s.settings.maxOpenTrades],['Daglimiet',eur(s.settings.maxDailyLossEur)],['Stop-loss',pct(s.settings.stopLossPct)],['Take-profit',pct(s.settings.takeProfitPct)],['Taker-fee',pct(s.settings.feePct)],['Maker-fee',pct(s.settings.makerFeePct)],['Paper-slippage',pct(s.settings.slippagePct)],['Live goedgekeurd',s.settings.liveApproved],['Live eigen risico',s.settings.liveRisky],['Coins',s.settings.pairs.join(', ')],['Leeruren',a?a.hours.length?a.hours.join(', '):'Doorlopend':'–'],['Timeframes',a?.timeframes.join(', ')],['Vroeg stoppen',yn(a?.efficient)],['Parallel',yn(a?.parallel)],['Speeltuin elke rondes',a?.labEvery]]);
+  table('positions',['Coin','Geopend','Inzet','Waarde','P/L'],s.positions.map(p=>[p.pair,when(p.openedAt),eur(p.costEur),eur(p.valueEur),pct(p.pnlPct)]));
+  table('trades',['Coin','Gesloten','Wie','Resultaat','Na kosten','Verwacht','Kosten'],s.trades.map(r=>[r.pair,when(r.closedAt),r.who,eur(r.pnlEur),pct(r.pnlPct),pct(r.expectedPct),pct(r.costPct)]));
+  table('signals',['Tijd','Coin','Uitkomst','Verwacht','Bijgesteld','Drempel','AI-fout'],s.signals.map(r=>[when(r.at),r.pair,r.outcome,pct(r.expectedPct),pct(r.adjustedPct),pct(r.threshold),r.aiError?'Ja':'Nee']));
+  table('recipes',['Recept','Status','Rondes','Validatie','Eindtest','Trades test'],(a?.recipes??[]).map(r=>[r.key,r.status,fmt(r.validation.tested,0),pct(r.validation.avg),pct(r.test.avgPct),fmt(r.test.trades,0)]));
+}
+let busy=false;
+async function load(){if(busy)return;busy=true;$('refresh').disabled=true;try{const r=await fetch('/api/monitoring',{cache:'no-store'});if(r.status===401||r.status===403){location.replace('/');return}if(!r.ok)throw Error();const s=await r.json();if(!s.available){$('content').hidden=true;$('notice').textContent='Bot van de beheerder is niet beschikbaar.';return}render(s);$('content').hidden=false;$('notice').textContent='Bijgewerkt: '+when(s.at)}catch{$('notice').textContent='Ophalen mislukt. Eerdere gegevens kunnen verouderd zijn.'}finally{busy=false;$('refresh').disabled=false}}
+$('refresh').onclick=load;
+$('logout').onclick=async()=>{try{const r=await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});if(r.ok||r.status===401)location.replace('/');else throw Error()}catch{$('notice').textContent='Uitloggen mislukt. Probeer opnieuw.'}};
+load();setInterval(load,60000);
+</script></body></html>

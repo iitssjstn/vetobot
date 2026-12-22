@@ -366,3 +366,63 @@ test('dashboard krijgt het aantal live geselecteerde recepten ook zonder model, 
     assert.equal(r.body.agent.recipes[0].allowed, true);
   } finally { close(); }
 });
+
+test('monitoring: role comes from password-confirmed invite; owner read-only, no bot or secrets', async () => {
+  const { users, manager, client, close } = await setup();
+  try {
+    const admin = client();
+    await admin.post('/api/auth/setup', { username: 'owner', password: PW, code: users.setupCode });
+    const owner = manager.get(users.admin.id);
+    owner.secrets.update({ bitvavoApiKey: 'TOP-SECRET-KEY', trainerToken: 'TOP-SECRET-TOKEN' });
+    owner.bot.store.state.balanceEur = 123;
+    owner.bot.store.state.trades = [{ pair: 'BTC/EUR', pnlEur: 1, pnlPct: 2, closedAt: new Date().toISOString(), agent: { expectedPct: 3 }, privateOrderId: 'TOP-SECRET-ORDER' }];
+    owner.bot.store.state.explorationTrades = [{ pair: 'BTC/EUR', pnlEur: -1, pnlPct: -2, closedAt: new Date().toISOString(), agent: { explore: true, expectedPct: 1 } }];
+    // A regular invite cannot be escalated through a registration request.
+    const normal = client();
+    const inv = await admin.post('/api/admin/invites', { role: 'user' });
+    assert.equal((await normal.post('/api/auth/register', { code: inv.body.code, username: 'regular', password: PW, role: 'monitor' })).status, 200);
+    assert.equal((await normal.get('/api/auth/status')).body.user.role, 'user');
+    assert.equal((await normal.get('/api/monitoring')).status, 403);
+    assert.equal((await normal.post('/api/admin/invites', { role: 'monitor', password: PW })).status, 403);
+    assert.equal((await admin.post('/api/admin/invites', { role: 'monitor' })).status, 400);
+    assert.equal((await admin.post('/api/admin/invites', { role: 'admin' })).status, 400);
+    const invite = await admin.post('/api/admin/invites', { role: 'monitor', password: PW });
+    assert.equal(invite.status, 200);
+    assert.equal(invite.body.invite.role, 'monitor');
+    const observer = client();
+    assert.deepEqual((await observer.post('/api/auth/invite/check', { code: invite.body.code })).body, { valid: true, role: 'monitor' });
+    assert.equal((await observer.post('/api/auth/register', { code: invite.body.code, username: 'observer', password: PW, role: 'admin' })).status, 200);
+    const me = (await observer.get('/api/auth/status')).body.user;
+    assert.equal(me.role, 'monitor');
+    assert.equal(manager.get(me.id), null);
+    assert.equal(manager.start(users.get(me.id)), null);
+    assert.throws(() => manager.ensure(users.get(me.id)), /geen handelsbot/);
+    const result = await observer.get('/api/monitoring?userId=' + me.id);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.balanceEur, 123);
+    assert.equal(result.body.agentTrades.trades, 1);
+    assert.equal(result.body.explorer.trades, 1);
+    assert.equal(result.body.explorer.realizedEur, null);
+    assert.equal(result.body.allTrades.realizedEur, 1);
+    assert.ok(!JSON.stringify(result.body).includes('TOP-SECRET'));
+    assert.equal((await client().get('/api/monitoring')).status, 401);
+    // All non-allowlisted routes denied, including reads and arbitrary future endpoints.
+    for (const endpoint of ['/api/state','/api/settings/keys','/api/admin/users','/api/admin/trainer/status','/api/aichat','/api/learning','/api/markets','/api/future']) {
+      assert.equal((await observer.get(endpoint)).status, 403, endpoint);
+    }
+    for (const endpoint of ['/api/tick','/api/pause','/api/resume','/api/settings/mode','/api/positions/close','/api/settings/risk','/api/settings/keys','/api/agent/live','/api/admin/trainer/agent','/api/admin/invites','/api/auth/username','/api/auth/password','/api/monitoring']) {
+      assert.equal((await observer.post(endpoint, { password: PW })).status, 403, endpoint);
+    }
+    assert.equal(manager.get(me.id), null);
+    assert.equal(owner.bot.mode, 'paper');
+    await admin.post('/api/admin/users/disable', { id: me.id, disabled: true });
+    assert.equal((await observer.get('/api/monitoring')).status, 401);
+    await admin.post('/api/admin/users/disable', { id: me.id, disabled: false });
+    assert.equal(manager.get(me.id), null);
+    assert.equal((await observer.post('/api/auth/login', { username: 'observer', password: PW })).status, 200);
+    assert.equal((await observer.post('/api/auth/logout')).status, 200);
+    assert.equal((await observer.get('/api/monitoring')).status, 401);
+    const restarted = new Users(users.dataDir);
+    assert.equal(restarted.get(me.id).role, 'monitor');
+  } finally { close(); }
+});
