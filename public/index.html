@@ -1628,21 +1628,61 @@ function drawDecision(s) {
     <p>${esc(d.reason || 'Geen toelichting ontvangen.')}</p>`;
 }
 
-function drawTrial(r) {
+function trialTime(ms) {
+  return new Intl.DateTimeFormat('nl-NL', { timeZone:'Europe/Amsterdam', day:'numeric', month:'short',
+    year:'numeric', hour:'2-digit', minute:'2-digit', timeZoneName:'short' }).format(ms);
+}
+
+function trialRemaining(end, now) {
+  const hours = Math.ceil((end-now)/3600000);
+  if (hours <= 0) return 'Periode afgelopen';
+  if (end-now < 3600000) return 'Nog minder dan een uur';
+  const days = Math.floor(hours/24);
+  return 'Nog ' + [days ? days + (days === 1 ? ' dag' : ' dagen') : '', hours%24 ? hours%24+' uur' : ''].filter(Boolean).join(' en ');
+}
+
+function trialStandings(f) {
+  const final = f.status === 'passed' || f.status === 'failed';
+  if (f.error) return `<p>${esc(f.error)}</p>`;
+  if (!final && f.preview?.error) return `<p>${esc(f.preview.error)}</p>`;
+  const result = f.result;
+  const comparisons = f.comparisons?.length ? f.comparisons : [{key:f.key,passed:result?.passed,reasons:result?.reasons}];
+  const rows = final && result?.champion ? [result.champion, ...comparisons.map(c =>
+    c.key === f.key ? {...result.challenger,...c} : c)] : f.preview?.rows;
+  if (!rows?.length) return '';
+  const pc = v => Number.isFinite(v) ? pct(v).replace('.',',') : '–';
+  return `<p><b>${final ? 'Eindresultaat' : 'Tussenstand · '+trialTime(f.preview.end)}</b></p>
+    <div class="scroll"><table><thead><tr><th>Model</th><th>Netto</th><th>Gesloten trades</th><th>Terugval</th></tr></thead>
+    <tbody>${rows.map((r,i)=>`<tr><td>${i ? 'Uitdager '+i : 'Huidig bij start · v'+esc(f.active)}</td>
+      <td class="${cls(r.net)}">${pc(r.net)}</td><td>${esc(r.trades ?? '–')}</td><td>${pc(r.drawdown == null ? null : -r.drawdown)}</td></tr>`).join('')}</tbody></table></div>
+    ${rows.slice(1).map((r,i)=>`<p><b>Uitdager ${i+1}</b> · ${esc(r.key)}
+      ${!final ? '' : r.passed ? (r.key === f.key ? ' · Toets geslaagd' : ' · Geslaagd, maar een ander model had een hogere of gelijke ondergrens.')
+        : ' · '+esc(r.reasons?.join(' ') || 'Niet geslaagd. Voor deze oudere toets zijn geen afzonderlijke redenen opgeslagen.')}</p>`).join('')}
+    <p class="muted">Simulatie na kosten. ${final ? 'De eindtoets bepaalt of een uitdager in aanmerking komt.' :
+      'Inclusief de waarde van open posities. Alleen ter informatie. De trainer beslist na afloop.'}</p>`;
+}
+
+function drawTrial(r, now = Date.now()) {
   const box = $('ln-trial');
   const f = r.forward;
-  box.hidden = !f || f.active !== r.active || !(f.end > f.start);
-  if (box.hidden) { box.innerHTML = ''; return; }
-  const now = Date.now();
-  const elapsed = Math.max(0, Math.min(100, 100*(now-f.start)/(f.end-f.start)));
-  const count = f.keys?.length || 1;
-  const stage = f.error ? 'Gegevens onvolledig' : f.status === 'waiting'
-    ? now < f.start ? 'Start gepland' : now < f.end ? 'Vergelijking loopt' : 'Wacht op beoordeling'
-    : f.status === 'passed' ? 'Toets geslaagd' : f.status === 'failed' ? 'Geen promotie' : 'Toets onvolledig';
-  box.innerHTML = `<div class="vb-line"><strong>${stage}</strong><span>v${esc(f.active)} · ${count} ${count === 1 ? 'uitdager' : 'uitdagers'}</span></div>
-    <progress max="100" value="${elapsed}" aria-label="Verstreken deel van de vooruittoets"></progress>
-    <div class="vb-line"><span>${time(f.start)}</span><span>${time(f.end)}</span></div>
-    <p>${f.error ? esc(f.error) : f.status === 'waiting' ? 'Alle modellen krijgen dezelfde periode. Pas na afloop wordt de uitslag berekend.' : esc(f.key)}</p>`;
+  const active = f && f.active === r.active && f.end > f.start;
+  const last = r.lastForward;
+  const history = last && last.end > last.start && (!active || last.id !== f.id);
+  box.hidden = !active && !history;
+  box.innerHTML = '';
+  if (active) {
+    const elapsed = Math.max(0, Math.min(100, 100*(now-f.start)/(f.end-f.start)));
+    const count = f.keys?.length || 1;
+    const stage = f.error ? 'Gegevens onvolledig' : f.status === 'waiting'
+      ? now < f.start ? 'Start gepland' : now < f.end ? 'Vergelijking loopt' : 'Wacht op beoordeling'
+      : f.status === 'passed' ? 'Toets geslaagd' : f.status === 'failed' ? 'Geen promotie' : 'Toets onvolledig';
+    box.innerHTML = `<div class="vb-line"><strong>${stage}</strong><b>${trialRemaining(f.end,now)}</b></div>
+      <div class="vb-line">v${esc(f.active)} · ${count} ${count === 1 ? 'uitdager' : 'uitdagers'} · Nederlandse tijd</div>
+      <progress max="100" value="${elapsed}" aria-label="Verstreken deel van de vooruittoets"></progress>
+      <div class="vb-line"><span>Start · ${trialTime(f.start)}</span><span>Einde · ${trialTime(f.end)}</span></div>
+      ${trialStandings(f) || (f.status === 'waiting' ? '<p>De trainer berekent dagelijks een tussenstand na een volledige UTC-dag. Vernieuw om de laatste cijfers op te halen.</p>' : '')}`;
+  }
+  if (history) box.insertAdjacentHTML('beforeend', `<details class="gap"><summary>Laatste afgeronde vergelijking · ${trialTime(last.end)} · ${last.status === 'passed' ? 'geslaagd' : last.status === 'failed' ? 'geen promotie' : 'onvolledig'}</summary>${trialStandings(last)}</details>`);
 }
 // Einde dashboardfuncties
 $('result-count').onchange = () => { if (state) drawResult(state); };
