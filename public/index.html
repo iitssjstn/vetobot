@@ -325,6 +325,11 @@
   .steps b { color: var(--text); font-weight: 600; }
   .sub-h { font-size: 13px; font-weight: 650; margin: 22px 0 4px; display: flex; align-items: center; gap: 8px; }
   .sub-h:first-child { margin-top: 0; }
+  .coin-fold { margin: 14px 0 6px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+  .coin-fold > summary { cursor: pointer; padding: 11px 14px; font-size: 13px; font-weight: 650; }
+  .coin-fold > summary .hint { margin-left: 8px; font-weight: 400; color: var(--muted); }
+  .coin-fold[open] > summary { border-bottom: 1px solid var(--line); }
+  .coin-fold > .scroll { max-height: 480px; overflow: auto; }
   details.how { margin-top: 10px; }
   details.how summary { cursor: pointer; color: var(--accent); font-size: 13px; }
 
@@ -3329,6 +3334,19 @@ async function loadLearning() {
 ['ln-mode', 'ln-days'].forEach((id) => $(id).addEventListener('change', loadLearning));
 $('ln-refresh').onclick = () => { loadLearning(); if (me?.role === 'admin') loadTrainer(); };
 
+function learningCoinTable(rows, pc) {
+  // Lees de bestaande stand vóór de HTML opnieuw wordt getekend.
+  const open = $('ln-pair-fold')?.open === true;
+  return `<details class="coin-fold" id="ln-pair-fold"${open ? ' open' : ''}>
+    <summary>Per coin <span class="hint">(${rows.length} ${rows.length === 1 ? 'coin' : 'coins'})</span></summary>
+    <div class="scroll">${table(rows, [
+      ['Coin', (x) => esc(x.pair)], ['Beslissingen', (x) => `<span class="num">${x.decisions}</span>`, 'r'], ['Gekocht', (x) => `<span class="num">${x.accepted}</span>`, 'r'],
+      ['Trades', (x) => `<span class="num">${x.trades}</span>`, 'r'], ['Gem. per trade', (x) => pc(x.avgPnlPct), 'r'],
+      ['Winrate', (x) => x.winRate == null ? '–' : `${Math.round(x.winRate)}%`, 'r'], ['Gemiste kansen', (x) => `<span class="num">${x.missed}</span>`, 'r'],
+    ], 'Nog geen beslissingen.', 'chart')}</div>
+  </details>`;
+}
+
 function renderLearning() {
   const d = lnData;
   if (!d) return;
@@ -3446,12 +3464,7 @@ function renderLearning() {
       ['Nee terecht / onterecht', (x) => `<span class="num">${x.vetoRight} / ${x.vetoWrong}</span>`, 'r'],
       ['Nee klopte', (x) => rate(x.vetoRight ?? 0, x.vetoWrong ?? 0), 'r'],
     ], 'Nog geen beslissingen van een AI-model.', 'cpu')}</div>
-    <div class="sub-h" style="margin:14px 0 6px">${icon('chart')}Per coin</div>
-    <div class="scroll">${table(j.byPair ?? [], [
-      ['Coin', (x) => esc(x.pair)], ['Beslissingen', (x) => `<span class="num">${x.decisions}</span>`, 'r'], ['Gekocht', (x) => `<span class="num">${x.accepted}</span>`, 'r'],
-      ['Trades', (x) => `<span class="num">${x.trades}</span>`, 'r'], ['Gem. per trade', (x) => pc(x.avgPnlPct), 'r'],
-      ['Winrate', (x) => x.winRate == null ? '–' : `${Math.round(x.winRate)}%`, 'r'], ['Gemiste kansen', (x) => `<span class="num">${x.missed}</span>`, 'r'],
-    ], 'Nog geen beslissingen.', 'chart')}</div>
+    ${learningCoinTable(j.byPair ?? [], pc)}
     <div class="sub-h" style="margin:14px 0 6px">${icon('target')}Per marktomstandigheid</div>
     <div class="scroll">${table(j.byRegime ?? [], [
       ['Trend', (x) => esc(x.regime ?? 'onbekend')], ['Volatiliteit', (x) => esc(x.volRegime ?? 'onbekend')],
