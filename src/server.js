@@ -5,6 +5,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { COOKIE, readCookie } from './users.js';
+import { createMonitoring } from './monitoring.js';
 import { SECRET_NAMES, remapAiKeys } from './secrets.js';
 import { NOTIFY_EVENTS } from './notify.js';
 import { aiLabel } from './ai.js';
@@ -130,14 +131,15 @@ export function createApp({ users, manager, log = console }) {
 
   // Registreren kan alleen met een uitnodiging van de admin.
   app.post('/api/auth/invite/check', (req, res) => {
-    res.json({ valid: users.checkInvite(req.body?.code) });
+    const role = users.inviteRole(req.body?.code);
+    res.json({ valid: Boolean(role), ...(role ? { role } : {}) });
   });
 
   app.post('/api/auth/register', (req, res) => {
     try {
       const { token, user } = users.register(req.body ?? {}, req.ip);
       log.info(`Nieuwe gebruiker "${user.username}" via uitnodiging.`);
-      manager.start(user);
+      if (user.role !== 'monitor') manager.start(user);
       setCookie(req, res, token);
       res.json({ ok: true });
     } catch (err) {
@@ -154,6 +156,13 @@ export function createApp({ users, manager, log = console }) {
       return res.status(415).json({ error: 'Content-Type moet application/json zijn' });
     }
     req.user = user;
+    // Positieve allowlist vóór het ophalen/starten van een bot. Ook nieuwe routes
+    // en GET-routes met neveneffecten zijn standaard verboden voor monitoring.
+    if (user.role === 'monitor') {
+      if ((req.method === 'GET' && req.path === '/monitoring') ||
+          (req.method === 'POST' && req.path === '/auth/logout')) return next();
+      return res.status(403).json({ error: 'Monitoring: alleen lezen' });
+    }
     req.ctx = manager.get(user.id) ?? manager.start(user);
     next();
   });
@@ -173,6 +182,12 @@ export function createApp({ users, manager, log = console }) {
       fail(res, err);
     }
   };
+
+  const monitoring = createMonitoring({ users, manager });
+  app.get('/api/monitoring', wrap(async (req) => {
+    if (req.user.role !== 'monitor') throw httpError(403, 'Alleen voor monitoringaccounts');
+    try { return await monitoring(); } catch { throw httpError(503, 'Monitoringgegevens tijdelijk niet beschikbaar'); }
+  }));
 
   app.post('/api/auth/logout', (req, res) => {
     users.logout(readCookie(req, COOKIE));
@@ -814,7 +829,10 @@ export function createApp({ users, manager, log = console }) {
   app.get('/api/admin/users', adminOnly, wrap(() => ({ users: manager.overview(), invites: users.listInvites() })));
 
   app.post('/api/admin/invites', adminOnly, wrap((req) => {
-    const { code, invite } = users.createInvite(req.user.id, req.body?.note ?? '');
+    const role = req.body?.role ?? 'user';
+    // Een monitoringuitnodiging geeft inzage in de beheerder, dus bevestig dit expliciet.
+    if (role === 'monitor') confirm(req, req.body?.password);
+    const { code, invite } = users.createInvite(req.user.id, req.body?.note ?? '', role);
     log.info(`Uitnodiging aangemaakt door ${req.user.username}${invite.note ? ` (${invite.note})` : ''}`);
     // De code wordt alleen nu getoond; opgeslagen wordt alleen een hash.
     return { ok: true, code, invite };

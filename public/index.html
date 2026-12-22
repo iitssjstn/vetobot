@@ -555,7 +555,7 @@
     <div class="help">Minimaal 10 tekens.</div>
     <label for="g-pass2">Wachtwoord herhalen</label>
     <input id="g-pass2" type="password" autocomplete="new-password" required minlength="10">
-    <div class="help">Je begint in paper (nepgeld). Daarna vul je zelf je Bitvavo- en AI-keys in, of je kiest ervoor de strategie van de beheerder te volgen.</div>
+    <div class="help" id="r-role-help">Je begint in paper (nepgeld). Daarna vul je zelf je Bitvavo- en AI-keys in, of je kiest ervoor de strategie van de beheerder te volgen.</div>
     <div class="row-actions"><button class="btn primary" type="submit" style="width:100%;justify-content:center">Account aanmaken</button></div>
     <div class="msg err" id="register-error" style="margin-top:10px"></div>
     <div class="help" style="text-align:center"><a href="#" id="to-login">Ik heb al een account</a></div>
@@ -889,6 +889,7 @@
         <form class="panel-b" id="inv-form">
           <div class="fields" style="max-width:640px">
             <div><label for="inv-note" style="margin-top:0">Voor wie (alleen voor jezelf, optioneel)</label><input id="inv-note" maxlength="60" placeholder="bijv. Piet"></div>
+            <div><label for="inv-role" style="margin-top:0">Rol</label><select id="inv-role"><option value="user">Eigen handelsbot</option><option value="monitor">Monitoring (alleen lezen)</option></select><div class="help">Monitoring ziet de bot van de beheerder, zonder keys of wijzigingsrechten.</div></div>
             <div style="display:flex;align-items:flex-end"><button class="btn primary" type="submit">Uitnodiging maken</button></div>
           </div>
           <div id="inv-result" hidden>
@@ -899,7 +900,7 @@
         </form>
       </div>
       <div class="panel gap">
-        <div class="panel-h"><h2><svg class="i"><use href="#i-users"/></svg>Gebruikers</h2><span class="hint">Elk account heeft een eigen bot, eigen keys en eigen saldo</span></div>
+        <div class="panel-h"><h2><svg class="i"><use href="#i-users"/></svg>Gebruikers</h2><span class="hint">Handelsaccounts hebben een eigen bot; monitoringaccounts hebben alleen inzage</span></div>
         <div class="scroll" id="users-table"></div>
       </div>
       <div class="panel gap">
@@ -1475,6 +1476,7 @@ const titles = { dashboard: 'Dashboard', market: 'Markt', positions: 'Posities',
 const isOn = (section) => !document.querySelector(`[data-section="${section}"]`).hidden;
 
 function show(view) {
+  if (view === 'app' && me?.role === 'monitor') { location.replace('/monitor.html'); return; }
   for (const v of ['setup', 'login', 'register', 'app']) $(`view-${v}`).hidden = v !== view;
   clearTimeout(pollTimer);
   if (view !== 'app') clearTimeout(trTimer);
@@ -1565,10 +1567,11 @@ async function init() {
   me = s.user;
   const code = inviteCode();
   if (code && !s.setupRequired) {
-    const { valid } = await api('api/auth/invite/check', { code }).catch(() => ({ valid: false }));
+    const { valid, role } = await api('api/auth/invite/check', { code }).catch(() => ({ valid: false }));
     $('r-intro').textContent = valid
       ? 'Je bent uitgenodigd voor vetobot. Kies een gebruikersnaam en wachtwoord.'
       : 'Deze uitnodiging is ongeldig, al gebruikt of verlopen. Vraag de beheerder om een nieuwe link.';
+    $('r-role-help').textContent = role === 'monitor' ? 'Je krijgt alleen inzage in de bot van de beheerder. Je hebt geen eigen bot, API-keys of handelsrechten.' : 'Je begint in paper (nepgeld). Daarna vul je zelf je Bitvavo- en AI-keys in, of volg je de strategie van de beheerder.';
     $('register-form').querySelector('button[type=submit]').disabled = !valid;
     return show('register');
   }
@@ -1584,6 +1587,7 @@ $('register-form').onsubmit = async (e) => {
     history.replaceState(null, '', location.pathname);
     me = (await api('api/auth/status')).user;
     show('app');
+    if (me?.role === 'monitor') return;
     toast('Welkom! Je begint in paper. Vul bij Instellingen je keys in of zet Strategie volgen aan.', 'ok', 9000);
   } catch (err) { $('register-error').textContent = err.message; }
 };
@@ -3932,10 +3936,10 @@ function renderUsers() {
   const { users, invites } = usersData;
   $('c-users').textContent = users.length > 1 ? users.length : '';
   $('users-table').innerHTML = table(users, [
-    ['Gebruiker', u => `<b>${esc(u.username)}</b> ${u.role === 'admin' ? '<span class="badge soft">admin</span>' : ''}${u.disabled ? ' <span class="badge bad">uit</span>' : ''}`],
+    ['Gebruiker', u => `<b>${esc(u.username)}</b> ${u.role === 'admin' ? '<span class="badge soft">admin</span>' : u.role === 'monitor' ? '<span class="badge ok">monitoring</span>' : ''}${u.disabled ? ' <span class="badge bad">uit</span>' : ''}`],
     ['Modus', u => u.mode === 'live' ? '<span class="badge live">LIVE</span>' : u.mode ? '<span class="badge paper">PAPER</span>' : '<span class="muted">–</span>'],
-    ['Strategie', u => u.role === 'admin' ? '<span class="muted">leider</span>' : u.following ? '<span class="badge ok">volgt</span>' : 'eigen'],
-    ['Bitvavo-keys', u => u.bitvavoKeysSet ? 'ingesteld' : '<span class="muted">nee</span>'],
+    ['Strategie', u => u.role === 'admin' ? '<span class="muted">leider</span>' : u.role === 'monitor' ? 'alleen lezen' : u.following ? '<span class="badge ok">volgt</span>' : 'eigen'],
+    ['Bitvavo-keys', u => u.role === 'monitor' ? '–' : u.bitvavoKeysSet ? 'ingesteld' : '<span class="muted">nee</span>'],
     ['Open', u => `<span class="num">${u.openPositions}</span>`, 'r'],
     ['Trades', u => `<span class="num">${u.trades}</span>`, 'r'],
     ['Resultaat', u => `<span class="num">${signEur(u.realizedEur)}</span>`, 'r'],
@@ -3948,6 +3952,7 @@ function renderUsers() {
     : i.expired ? '<span class="badge soft">verlopen</span>' : `<span class="badge wait">open tot ${time(i.expiresAt)}</span>`;
   $('invites-table').innerHTML = table(invites, [
     ['Voor', i => i.note ? esc(i.note) : '<span class="muted">–</span>'],
+    ['Rol', i => i.role === 'monitor' ? 'Monitoring' : 'Eigen handelsbot'],
     ['Gemaakt', i => `<span class="muted">${time(i.createdAt)}</span>`],
     ['Status', status],
     ['', i => !i.usedBy ? `<button class="btn sm" data-inv-revoke="${esc(i.id)}">${i.expired ? 'Opruimen' : 'Intrekken'}</button>` : '', 'r'],
@@ -3956,7 +3961,14 @@ function renderUsers() {
 $('inv-form').onsubmit = async (e) => {
   e.preventDefault();
   try {
-    const { code } = await api('api/admin/invites', { note: $('inv-note').value.trim() });
+    const role = $('inv-role').value, note = $('inv-note').value.trim();
+    const result = role === 'monitor' ? await ask({
+      title: 'Monitoringaccount uitnodigen?', password: true, confirmText: 'Uitnodigen',
+      sub: 'Wie deze eenmalige link gebruikt, kan jouw saldo, trades, instellingen en trainer inzien. Geen orders, keys of wijzigingen.',
+      action: password => api('api/admin/invites', { note, role, password }),
+    }) : await api('api/admin/invites', { note, role });
+    if (!result) return;
+    const { code } = result;
     $('inv-url').value = `${location.origin}${location.pathname}#invite=${encodeURIComponent(code)}`;
     $('inv-result').hidden = false; $('inv-note').value = '';
     $('inv-url').select();
@@ -3980,7 +3992,7 @@ document.addEventListener('click', async (e) => {
     const off = !u.disabled;
     const done = await ask({
       title: off ? `${u.username} uitschakelen?` : `${u.username} weer inschakelen?`,
-      sub: off ? 'De bot van dit account stopt en de gebruiker wordt uitgelogd. Open posities blijven staan maar worden niet meer bewaakt.'
+      sub: u.role === 'monitor' ? (off ? 'De toegang tot jouw monitoringgegevens wordt direct ingetrokken.' : 'Dit account krijgt weer alleen-lezen toegang.') : off ? 'De bot van dit account stopt en de gebruiker wordt uitgelogd. Open posities blijven staan maar worden niet meer bewaakt.'
         : 'De bot van dit account start weer en de gebruiker kan weer inloggen.',
       confirmText: off ? 'Uitschakelen' : 'Inschakelen', danger: off && u.mode === 'live' && u.openPositions > 0,
       action: () => api('api/admin/users/disable', { id, disabled: off }),

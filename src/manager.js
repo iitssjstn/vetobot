@@ -712,6 +712,7 @@ export class BotManager {
 
   // Maakt (eenmalig) de bot en alles eromheen voor een gebruiker.
   ensure(user) {
+    if (user.role === 'monitor') throw new Error('Een monitoringaccount heeft geen handelsbot');
     if (this.contexts.has(user.id)) return this.contexts.get(user.id);
     const dir = this.dirOf(user.id);
     // Nieuwe gebruikers beginnen altijd in paper, ongeacht LIVE_TRADING in de compose.
@@ -855,6 +856,7 @@ export class BotManager {
   }
 
   start(user) {
+    if (user.role === 'monitor') return null;
     const ctx = this.ensure(user);
     ctx.bot.onScheduleChange = () => this.#schedule(ctx);
     ctx.bot.runNow = () => this.#run(ctx);
@@ -866,7 +868,7 @@ export class BotManager {
   startAll() {
     const admin = this.users.admin;
     if (admin) this.migrateLegacy(admin.id);
-    for (const u of this.users.data.users) if (!u.disabled) this.start(u);
+    for (const u of this.users.data.users) if (!u.disabled && u.role !== 'monitor') this.start(u);
     // Dagoverzicht: elke minuut per gebruiker kijken of het tijd is.
     clearInterval(this.summaryTimer);
     this.summaryTimer = setInterval(() => this.checkSummaries(), 60 * 1000);
