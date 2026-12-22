@@ -49,3 +49,40 @@ test('onbekende gezondheid blijft zichtbaar en een probleem krijgt voorrang', ()
   assert.match(box.innerHTML,/Trainertest/);
   assert.match(box.innerHTML,/actie nodig/);
 });
+
+test('leercontrole toont resultaat, fout en herstelt na een time-out zonder vijf minuten wachten', async () => {
+  const elements = {'dash-learn':{},'ln-check-body':{},'ln-check-hint':{}};
+  const code = source.slice(source.indexOf('let lcData ='),source.indexOf('// Bitvavo ↔ Bybit (src/venuecompare.js)'));
+  let now = 1000000, calls = 0, timeoutMs;
+  let mode = 'timeout';
+  const date = class extends Date { static now() { return now; } };
+  const ctx = {
+    Date:date, $:id=>elements[id], esc:String,
+    AbortSignal:{timeout(ms){timeoutMs=ms; return {timeout:ms};}},
+    api:async (url,body,opts)=>{
+      calls++;
+      assert.equal(url,'api/learncheck');
+      assert.equal(opts.signal.timeout,20000);
+      if(mode==='timeout') throw Object.assign(new Error('timeout'),{name:'TimeoutError'});
+      if(mode==='bad') return null;
+      return {at:now, verdict:{level:'warn',text:'Hij leert'},checks:[{status:'ok',title:'Training',text:'ok'}]};
+    },
+  };
+  const load = vm.runInNewContext(code+';loadLearnCheck',ctx);
+  await load();
+  assert.equal(timeoutMs,20000);
+  assert.match(elements['dash-learn'].innerHTML,/time-out/);
+  await load();
+  assert.equal(calls,1);
+  now+=31000; mode='ok';
+  await load();
+  assert.equal(calls,2);
+  assert.match(elements['dash-learn'].innerHTML,/Hij leert/);
+  assert.match(elements['dash-learn'].innerHTML,/1 in orde/);
+  now+=31000;
+  await load();
+  assert.equal(calls,2);
+  mode='bad';
+  await load(true);
+  assert.match(elements['dash-learn'].innerHTML,/Onbekend antwoord/);
+});

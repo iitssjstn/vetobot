@@ -50,6 +50,7 @@ test('dashboardkaarten passen op mobiel en desktop met gesimuleerde trades', {sk
     document.querySelector('.vb-grid').after($('ln-trial'));
     const cards=[...document.querySelectorAll('.vb-card')];
     if(cards.length===3 && cards.every(c=>c.clientWidth>0 && c.scrollWidth<=c.clientWidth+1)
+       && (innerWidth<=950 || Math.abs(document.querySelector('.dash-portfolio').getBoundingClientRect().height - document.querySelector('.dash-sidebar').getBoundingClientRect().height)<=1)
        && document.querySelectorAll('.vb-curve circle').length===30
        && document.querySelector('.vb-grid').getBoundingClientRect().right<=innerWidth+1)
       document.body.dataset.layout='ok';

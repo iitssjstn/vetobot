@@ -418,7 +418,7 @@
   #ln-trial progress { display:block; width:100%; margin:14px 0 6px; height:10px; accent-color:var(--up); }
   @media(max-width:950px){ .vb-grid { grid-template-columns:minmax(0,1fr); } .vb-card {padding:15px;} }
   /* Handelscentrum: één financieel overzicht en één compact AI-/statusblok. */
-  .dash-center { align-items:start; grid-template-columns:minmax(0,1.65fr) minmax(0,1fr); }
+  .dash-center { align-items:stretch; grid-template-columns:minmax(0,1.65fr) minmax(0,1fr); }
   .dash-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin-bottom:18px; border-bottom:1px solid var(--line); }
   .dash-metric { padding:12px 12px 14px; min-width:0; }
   .dash-metric::before { display:none; }
@@ -428,12 +428,13 @@
   .dash-metric-today,.dash-metric-winrate { border-left:1px solid var(--line); }
   .dash-metric-total { padding-left:0; }
   .dash-portfolio > header.dash-result-head { margin:0 0 12px; }
-  .dash-sidebar { display:grid; gap:15px; }
+  .dash-sidebar { display:flex; flex-direction:column; justify-content:space-between; gap:15px; }
   .dash-side-section { min-width:0; display:grid; gap:10px; }
   .dash-side-section + .dash-side-section { padding-top:15px; border-top:1px solid var(--line); }
   .dash-sidebar .lc-dash { display:grid; gap:7px; background:transparent; border:0; padding:0; margin:0; }
   .dash-sidebar .lc-dash .badge { white-space:normal; justify-self:start; line-height:1.45; }
   .dash-sidebar .lc-dash .go { margin-left:0; }
+  .dash-sidebar .lc-dash .n { overflow-wrap:anywhere; }
   .dash-sidebar .lc-dash:hover .go { text-decoration:underline; }
   .dash-sidebar .vb-compare { margin:9px 0 4px; padding-top:8px; }
   .dash-sidebar #decision-body p { font-size:13px; margin:8px 0 0; }
@@ -1437,8 +1438,9 @@ const askRows = (rows) => `<div class="ask-rows">${rows.map(([k, v]) => `<div><s
 const compact = (n) => n == null ? '–' : new Intl.NumberFormat('nl-NL', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 const pairHtml = (p) => { const [b, q] = String(p).split('/'); return `<span class="pair">${esc(b)}<small>/${esc(q)}</small></span>`; };
 
-async function api(url, body) {
+async function api(url, body, { signal } = {}) {
   const opts = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  if (signal) opts.signal = signal;
   const res = await fetch(url, opts);
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !url.includes('/auth/')) { show('login'); throw new Error('Niet ingelogd'); }
@@ -3262,10 +3264,22 @@ let lnData = null;
 // hooguit eens per 5 minuten opgehaald; op Learning bij elke keer openen of vernieuwen.
 let lcData = null, lcAt = 0, lcBusy = false;
 async function loadLearnCheck(force = false) {
-  if (lcBusy || (!force && Date.now() - lcAt < 5 * 60000)) return;
+  // Bij een netwerkfout snel opnieuw proberen in plaats van vijf minuten wachten.
+  const interval = lcData?.error ? 30000 : 5 * 60000;
+  if (lcBusy || (!force && Date.now() - lcAt < interval)) return;
   lcBusy = true;
-  lcAt = Date.now();
-  try { lcData = await api('api/learncheck'); } catch (err) { lcData = { error: err.message }; } finally { lcBusy = false; }
+  try {
+    const data = await api('api/learncheck', undefined, { signal: AbortSignal.timeout(20000) });
+    if (!data || !Array.isArray(data.checks) || data.checks.some(c => !c || typeof c !== 'object')) {
+      throw new Error(data?.error || 'Onbekend antwoord van de leercontrole');
+    }
+    lcData = data;
+  } catch (err) {
+    lcData = { error: err.name === 'TimeoutError' || err.name === 'AbortError' ? 'Leercontrole reageert niet (time-out)' : err.message };
+  } finally {
+    lcAt = Date.now();
+    lcBusy = false;
+  }
   renderLearnCheck();
 }
 // Per status: klasse, teken in het rondje, woord in de badge.
@@ -3276,14 +3290,21 @@ function renderLearnCheck() {
   const body = $('ln-check-body'), dash = $('dash-learn');
   if (!d) return;
   if (d.error || !Array.isArray(d.checks)) {
-    if (body) body.innerHTML = `<p class="muted" style="margin:0">Niet op te halen: ${esc(d.error ?? 'onbekend antwoord')}</p>`;
     if (dash) {
       dash.hidden = false;
-      dash.innerHTML = '<span class="badge wait">Leercontrole niet beschikbaar</span><span class="go">Bekijken →</span>';
+      dash.innerHTML = `<span class="badge wait">Leercontrole niet beschikbaar</span><span class="n">${esc(d.error ?? 'Onbekend antwoord')}</span><span class="go">Bekijken →</span>`;
     }
+    if (body) body.innerHTML = `<p class="muted" style="margin:0">Niet op te halen: ${esc(d.error ?? 'onbekend antwoord')}</p>`;
     return;
   }
   const v = d.verdict ?? {};
+  // Het dashboard moet ook bijgewerkt worden als de detailpagina niet kan worden opgebouwd.
+  if (dash) {
+    const n = (st) => d.checks.filter((c) => c.status === st).length;
+    const parts = [[n('ok'), 'in orde'], [n('warn'), 'let op'], [n('bad'), 'fout'], [n('nodata'), 'wachten op data']].filter(([x]) => x).map(([x, l]) => `${x} ${l}`);
+    dash.hidden = false;
+    dash.innerHTML = `<span class="badge ${LC_BADGE[v.level] ?? 'soft'}">${esc(v.text ?? 'Geen totaaloordeel ontvangen')}</span><span class="n">${esc(parts.join(' · '))}</span><span class="go">Bekijken →</span>`;
+  }
   const label = (c) => (c.status === 'nodata' && c.progress ? `nog te weinig data (${c.progress.have} van ${c.progress.need})` : LC[c.status]?.[2] ?? c.status);
   if (body) {
     const t = d.thresholds ?? {};
@@ -3298,12 +3319,7 @@ function renderLearnCheck() {
           ${c.action ? `<div class="lc-a"><b>Wat je kunt doen:</b> ${esc(c.action)}</div>` : ''}</div></div>`).join('')}</div>
       <p class="muted" style="margin:10px 0 0;font-size:12.5px">Paper en live samen; bij 4–6 alleen echte trades van de AI-trader (geen verkenner, geen handmatige verkoop). Gaat een controle op fout, dan meldt de bot dat direct via Discord, en elke maandag komt een weekoverzicht (Instellingen → Meldingen, alleen het admin-account).</p>`;
   }
-  if (dash) {
-    const n = (st) => d.checks.filter((c) => c.status === st).length;
-    const parts = [[n('ok'), 'in orde'], [n('warn'), 'let op'], [n('bad'), 'fout'], [n('nodata'), 'wachten op data']].filter(([x]) => x).map(([x, l]) => `${x} ${l}`);
-    dash.hidden = false;
-    dash.innerHTML = `<span class="badge ${LC_BADGE[v.level] ?? 'soft'}">${esc(v.text ?? '')}</span><span class="n">${esc(parts.join(' · '))}</span><span class="go">Bekijken →</span>`;
-  }
+
 }
 
 // Bitvavo ↔ Bybit (src/venuecompare.js): berekend op de achtergrond (hooguit eens per 6 uur); hier alleen ophalen.
