@@ -27,6 +27,26 @@ class JsonReg:
         self.rate = float(m.get('learningRate', 1.0))
         self.trees = [{k: np.asarray(t[k]) for k in ('f', 't', 'l', 'r', 'v')} for t in m['trees']]
         self.medians = [float(x) for x in m['medians']]
+        if not np.isfinite([self.init, self.rate, *self.medians]).all() or len(self.medians) != len(m['features']):
+            raise ValueError('ongeldige modelparameters')
+        for t in self.trees:
+            n = len(t['l'])
+            if not n or any(v.shape != (n,) or not np.isfinite(v).all() for v in t.values()):
+                raise ValueError('ongeldige modelboom')
+            parents = np.zeros(n, dtype=int)
+            for i, (f, l, r) in enumerate(zip(t['f'], t['l'], t['r'])):
+                if l == r == -1:
+                    continue
+                if f != int(f) or not 0 <= f < len(self.medians):
+                    raise ValueError('ongeldige modelboom')
+                for child in (l, r):
+                    if child != int(child) or not i < child < n:
+                        raise ValueError('ongeldige modelboom')
+                    parents[int(child)] += 1
+            if (parents[1:] != 1).any():
+                raise ValueError('ongeldige modelboom')
+            for k in ('f', 'l', 'r'):
+                t[k] = t[k].astype(np.int64)
 
     def predict(self, X):
         X = np.asarray(X, dtype=float)

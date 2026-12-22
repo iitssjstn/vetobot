@@ -180,7 +180,7 @@ class _Const:
 
 class CostsAndBaseline(unittest.TestCase):
     def test_backtest_costs_per_coin_and_same_window_as_market(self):
-        """Altijd kopen, na 1 candle verkopen: rendement = koersverandering - kosten van die coin;
+        """Altijd kopen, na 1 candle verkopen: rendement = uitvoerbare koersverandering met kosten op beide zijden;
         de markt wordt over precies hetzelfde venster gemeten; kopen-en-vasthouden ook na kosten."""
         H = 12
         a, b = market(3000, 1), market(3000, 2)
@@ -190,13 +190,13 @@ class CostsAndBaseline(unittest.TestCase):
         res = agent.backtest([ma, mb], 2, _Const(1.0), [0.0] * len(FEATURES), _Const(-1.0), nmed, H, 0.2, 50.0, (0.0,))[0.0]
         self.assertGreater(res['trades'], 100)
         lo, hi = ma.split[2]
-        exp_bh = ((a[hi - 1][4] / a[lo][4] - 1) * 100 - 0.3 + (b[hi - 1][4] / b[lo][4] - 1) * 100 - 1.0) / 2
+        exp_bh = (agent.net_return((a[hi - 1][4] / a[lo][4] - 1) * 100, .3) + agent.net_return((b[hi - 1][4] / b[lo][4] - 1) * 100, 1.0)) / 2
         self.assertAlmostEqual(res['buyHoldPct'], exp_bh)
         # Eerste trade van A nagerekend.
         i = next(k for k in range(lo, hi) if ma.valid[k])
-        ret_a = (a[i + 1][4] / a[i][4] - 1) * 100 - 0.3
+        ret_a = agent.net_return((a[i + 2][1] / a[i + 1][1] - 1) * 100, .3)
         self.assertAlmostEqual(res['byPair']['A/EUR']['totalPct'] / res['byPair']['A/EUR']['trades'],
-                               np.mean([(a[k + 1][4] / a[k][4] - 1) * 100 - 0.3 for k in range(i, hi - H)]), places=6)
+                               np.mean([agent.net_return((a[k + 2][1] / a[k + 1][1] - 1) * 100, .3) for k in range(i, hi - H - 1, 2)]), places=6)
         mkt = agent.market_move([ma, mb], a[i][0], a[i + 1][0])
         self.assertAlmostEqual(mkt, ((a[i + 1][4] / a[i][4] - 1) * 100 + (b[i + 1][4] / b[i][4] - 1) * 100) / 2)
         self.assertLess(ret_a, (a[i + 1][4] / a[i][4] - 1) * 100, 'kosten afgetrokken')

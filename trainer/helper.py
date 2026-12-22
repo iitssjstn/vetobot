@@ -27,7 +27,7 @@ import traceback
 import urllib.error
 import urllib.request
 
-PROTOCOL = 1
+PROTOCOL = 2
 VERSION = 1
 
 

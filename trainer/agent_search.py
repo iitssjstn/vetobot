@@ -73,7 +73,7 @@ def neighbours(r, allowed):
 PART_FIELDS = ('trades', 'avgPct', 'totalPct', 'winRate', 'avgHeld', 'buyHoldPct', 'maxDrawdownPct', 'worstPct', 'marketPct',
                'edgePct', 'beatMarketRate', 'byRegime', 'portfolio',
                'netReturnPct', 'profitFactor', 'sharpe', 'stdPct', 'avgWinPct', 'avgLossPct', 'grossWinPct', 'grossLossPct',
-               'byVolatility')
+               'byVolatility', 'calibration')
 
 
 def _agg(rounds, part):
@@ -99,6 +99,15 @@ def _agg(rounds, part):
             'positive': sum(1 for r in rs if r['avgPct'] > 0), 'drawdown': dd}
 
 
+def measurement_rounds(entry):
+    """Meng oude slotkoersmetingen niet met nieuwe next-open-metingen in één score.
+    Historie blijft beschikbaar; pas zodra een nieuw gemeten resultaat bestaat verandert de score."""
+    rows = (entry or {}).get('rounds', [])
+    current = next((r.get('executionVersion') for r in reversed(rows)
+                    if r.get('executionVersion') and (r.get('test') or r.get('val'))), None)
+    return [r for r in rows if r.get('executionVersion') == current] if current else rows
+
+
 def score(entry):
     """Beoordeling van een recept over al zijn rondes.
     Kiezen en rangschikken gebeurt op de VALIDATIE (alle coins, de periode waarop ook de koopdrempel
@@ -108,7 +117,7 @@ def score(entry):
     - ratio: winst boven de markt ten opzichte van de grootste terugval (validatie);
     - drawdown: de grootste terugval, validatie of eindtest;
     - test: dezelfde cijfers voor de eindtest (alleen voor de controle)."""
-    rounds = entry.get('rounds', [])
+    rounds = measurement_rounds(entry)
     v, t = _agg(rounds, 'val'), _agg(rounds, 'test')
     # Werkte het in meerdere periodes (walk-forward)? Aandeel periodes met winst, over alle rondes
     # die periodes hebben. Een recept dat maar in een deel van de periodes werkt, zakt in de rangorde.
@@ -129,7 +138,7 @@ def test_profit_factor(entry):
     """Winstfactor in de eindtests over alle rondes samen: som winst / |som verlies|.
     Geeft (waarde, bekend): bekend is False als geen enkele ronde die cijfers heeft (oudere rondes);
     zonder verlies maar met winst is de waarde oneindig (float('inf'), niet in JSON zetten)."""
-    rows = [x['test'] for x in entry.get('rounds', []) if (x.get('test') or {}).get('trades')
+    rows = [x['test'] for x in measurement_rounds(entry) if (x.get('test') or {}).get('trades')
             and x['test'].get('grossWinPct') is not None and x['test'].get('grossLossPct') is not None]
     if not rows:
         return None, False
@@ -158,7 +167,7 @@ def test_stats(entry):
     """Gemiddelde, standaardafwijking en aantal trades over alle eindtests van een recept samen
     ((gemiddelde, std, n)), voor de statistische toets van de poortwachter. None als een ronde geen
     bekende spreiding heeft (oudere rondes zonder stdPct en zonder sharpe)."""
-    rows = [x['test'] for x in entry.get('rounds', []) if (x.get('test') or {}).get('trades') and x['test'].get('avgPct') is not None]
+    rows = [x['test'] for x in measurement_rounds(entry) if (x.get('test') or {}).get('trades') and x['test'].get('avgPct') is not None]
     if not rows:
         return None
     return stats.pooled([(r['trades'], r['avgPct'], _round_std(r)) for r in rows])
@@ -173,7 +182,7 @@ def vol_stats(entry):
     rusten in een volatiliteit waarin het verliest."""
     out = {}
     for lvl in VOL_LEVELS:
-        rows = [((x.get('test') or {}).get('byVolatility') or {}).get(lvl) for x in (entry or {}).get('rounds', [])]
+        rows = [((x.get('test') or {}).get('byVolatility') or {}).get(lvl) for x in measurement_rounds(entry)]
         rows = [r for r in rows if r and r.get('trades') and r.get('avgPct') is not None]
         n = sum(r['trades'] for r in rows)
         item = {'trades': n, 'avgPct': sum(r['avgPct'] * r['trades'] for r in rows) / n if n else None}
@@ -217,7 +226,7 @@ def regime_score(entry, part='val'):
     rondes van dit recept. Standaard op de validatie: daarop wordt gekozen, niet op de eindtest."""
     out = {}
     for reg in REGIMES:
-        rows = [((x.get(part) or {}).get('byRegime') or {}).get(reg) for x in entry.get('rounds', [])]
+        rows = [((x.get(part) or {}).get('byRegime') or {}).get(reg) for x in measurement_rounds(entry)]
         rows = [r for r in rows if r and r.get('trades')]
         n = sum(r['trades'] for r in rows)
         er = [r for r in rows if r.get('edgePct') is not None]
@@ -344,7 +353,7 @@ def add_round(recipes, recipe, report):
             'test': {x: report['test'].get(x) for x in PART_FIELDS} if report.get('test') else None,
             'val': {x: report['validation'].get(x) for x in PART_FIELDS} if report.get('validation') else None,
             'coins': report.get('coins'), 'threshold': report.get('threshold'), 'testDays': report.get('testDays'),
-            'periods': report.get('periods'), 'folds': report.get('folds'), 'foldsPositive': report.get('foldsPositive')}
+            'executionVersion': report.get('executionVersion'), 'periods': report.get('periods'), 'folds': report.get('folds'), 'foldsPositive': report.get('foldsPositive')}
     e['rounds'] = (e['rounds'] + [slim])[-KEEP_ROUNDS:]
     # Eén keer te diep gezakt is genoeg: dat blijft onthouden, ook als die ronde uit de lijst valt.
     if any((slim[p] or {}).get('maxDrawdownPct') is not None and slim[p]['maxDrawdownPct'] > DANGER_DRAWDOWN for p in ('val', 'test')):

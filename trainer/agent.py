@@ -21,6 +21,7 @@ Modellen: HistGradientBoostingRegressor (snel, werkt zonder GPU), geëxporteerd 
 JSON-bomen die de bot in JavaScript uitrekent.
 """
 import math
+from execution import net_return, stop_fill
 import hashlib
 import json
 import random
@@ -108,11 +109,12 @@ class Market:
         self.c = candles
         # Met opslag (alleen als de BTC-kenmerken er zijn) hoeft alleen het nieuwe stuk uitgerekend.
         self.X = featcache.matrix(pair, tf, candles, ctx, cache_dir if ctx is not None and tf else None)
+        self.open = np.array([x[1] for x in candles], dtype=float)
         self.close = np.array([x[4] for x in candles], dtype=float)
         self.high = np.array([x[2] for x in candles], dtype=float)
         self.low = np.array([x[3] for x in candles], dtype=float)
         self.valid = ~np.isnan(self.X[:, 0])
-        self.tf_ms = int(candles[1][0] - candles[0][0]) if len(candles) > 1 else 0
+        self.tf_ms = TF_MIN[tf] * 60000 if tf in TF_MIN else int(candles[1][0] - candles[0][0]) if len(candles) > 1 else 0
 
 
 def _split(n, gap=0):
@@ -154,6 +156,18 @@ MAX_EXIT_ROWS = 250_000   # plafond voor het aantal leervoorbeelden bij verkopen
 MAX_ENTRY_ROWS = 300_000  # en bij kopen
 
 
+def _eligible(mk, lo, hi, H, step=1):
+    """Signaal plus de hele uitvoerhorizon moet binnen dit deel en zonder koersgaten liggen."""
+    idx = np.arange(lo, max(lo, hi - H - 1), step, dtype=int)
+    if not len(idx):
+        return []
+    if getattr(mk, 'tf_ms', 0):
+        ts = _times(mk)
+        broken = np.r_[0, np.cumsum(np.diff(ts) != mk.tf_ms)]
+        idx = idx[broken[idx + H + 1] == broken[idx]]
+    return idx[mk.valid[idx]].tolist()
+
+
 def _pos_block(entry, price, hmax, h):
     """pos_state voor veel rijen tegelijk (numpy)."""
     pnl = (price / entry - 1) * 100
@@ -167,7 +181,7 @@ def _step_for(markets, part_len, step, per_row, cap):
     return step if est <= cap else int(math.ceil(step * est / cap))
 
 
-def learn_exit(markets, H, rnd, say, iters=5, per_entry=6, step=3, fit_kw=None, pol=(1, 0.0)):
+def learn_exit(markets, H, rnd, say, iters=5, per_entry=6, step=3, fit_kw=None, pol=(1, 0.0), safety_stop=10):
     """Stap 1: de waarde van vasthouden leren (fitted Q-iteration).
     Elk voorbeeld: positie geopend op candle i, nu h candles later.
     Per coin als numpy-blok opgebouwd en met een plafond, zodat het geheugen niet meegroeit met
@@ -177,16 +191,17 @@ def learn_exit(markets, H, rnd, say, iters=5, per_entry=6, step=3, fit_kw=None, 
     for mk in markets:
         lo, hi = mk.split[0]
         ts, es, hs_, rm, rm2 = [], [], [], [], []
-        for i in range(lo, hi - H - 2, step):
-            if not mk.valid[i]:
-                continue
-            entry = mk.close[i]
-            hs = sorted(rnd.sample(range(H - 1), min(per_entry, H - 1)))
+        for i in _eligible(mk, lo, hi, H, step):
+            entry = mk.open[i + 1]
+            hs = sorted(rnd.sample(range(1, H), min(per_entry, H - 1)))
             run_max = entry
+            floor = entry * (1 - safety_stop / 100)
             j_prev = i + 1
             for h in hs:
                 t = i + h
                 if j_prev <= t:
+                    if mk.low[j_prev:t + 1].min() <= floor:
+                        break  # positie was al gestopt: geen fictieve Q-toestand na verkoop
                     run_max = max(run_max, mk.high[j_prev:t + 1].max())
                 j_prev = t + 1
                 if not (mk.valid[t] and mk.valid[t + 1]):
@@ -202,8 +217,11 @@ def learn_exit(markets, H, rnd, say, iters=5, per_entry=6, step=3, fit_kw=None, 
         p, p2 = mk.close[t], mk.close[t + 1]
         S.append(np.hstack([mk.X[t], _pos_block(e, p, r1, h)]))
         S2.append(np.hstack([mk.X[t + 1], _pos_block(e, p2, r2, h + 1)]))
-        R.append((p2 / p - 1) * 100 * (p / e))  # verandering als % van de inleg
-        last.append(h + 1 >= H - 1)
+        floor = e * (1 - safety_stop / 100)
+        stopped = mk.low[t + 1] <= floor
+        next_price = np.where(stopped, stop_fill(mk.open[t + 1], floor), mk.open[t + 2])
+        R.append((next_price - mk.open[t + 1]) / e * 100)
+        last.append((h + 1 >= H) | stopped)
         held.append(h + 1)
     if not S:
         return None, None
@@ -236,52 +254,48 @@ def simulate_exits(mk, idx, exit_model, exit_med, H, safety_stop, pol=(1, 0.0)):
         return []
     idx = np.asarray(idx, dtype=np.int64)
     n = len(mk.c)
-    entry = mk.close[idx]
+    opens = mk.open
+    entry = opens[idx + 1]
     runmax = entry.copy()
     ret = np.zeros(m)
     held = np.zeros(m, dtype=np.int64)
     why = np.full(m, -1, dtype=np.int64)
     active = np.arange(m)
     min_hold = max(1, pol[0])
-    h = 0
-    while len(active) and h <= H:
+    for h in range(1, H + 1):
+        if not len(active):
+            break
         t = idx[active] + h
-        if h > 0 and len(active):
-            runmax[active] = np.maximum(runmax[active], mk.high[t])
-            # Veiligheidsstop binnen de candle
-            stop = (mk.low[t] / entry[active] - 1) * 100 <= -safety_stop
-            if stop.any():
-                a = active[stop]
-                ret[a], held[a], why[a] = -safety_stop, h, 1
-                active, t = active[~stop], t[~stop]
+        floor = entry[active] * (1 - safety_stop / 100)
+        stop = mk.low[t] <= floor
+        if stop.any():
+            a = active[stop]
+            ret[a] = (stop_fill(opens[t[stop]], floor[stop]) / entry[a] - 1) * 100
+            held[a], why[a] = h, 1
+            active, t = active[~stop], t[~stop]
+        if not len(active):
+            break
+        runmax[active] = np.maximum(runmax[active], mk.high[t])
         end = t >= n - 1
         if end.any():
             a = active[end]
-            ret[a] = (mk.close[np.minimum(t[end], n - 1)] / entry[a] - 1) * 100
+            ret[a] = (mk.close[t[end]] / entry[a] - 1) * 100
             held[a], why[a] = h, 0
             active, t = active[~end], t[~end]
-        if not len(active) or h == H:
+        if not len(active):
             break
-        # Stops en eindgrenzen blijven actief tijdens de minimale houdtijd.
-        if h < min_hold:
-            h += 1
+        if h == H:
+            sell = np.ones(len(active), dtype=bool)
+        elif h >= min_hold:
+            rows = np.hstack([mk.X[t], _pos_block(entry[active], mk.close[t], runmax[active], np.full(len(active), h))])
+            sell = exit_model.predict(_impute(rows, exit_med)) < -pol[1]
+        else:
             continue
-        rows = np.hstack([mk.X[t], _pos_block(entry[active], mk.close[t], runmax[active], np.full(len(active), h))])
-        q = exit_model.predict(_impute(rows, exit_med))
-        # Geduld (uit het recept): minstens pol[0] candles vasthouden, en pas verkopen als de
-        # verwachting van langer vasthouden onder -pol[1] % zakt. De noodstop werkt altijd.
-        if h >= min_hold:
-            sell = q < -pol[1]
-            if sell.any():
-                a = active[sell]
-                ret[a] = (mk.close[t[sell]] / entry[a] - 1) * 100
-                held[a], why[a] = h, 2
-                active = active[~sell]
-        h += 1
-    if len(active):
-        t = np.minimum(idx[active] + H, n - 1)
-        ret[active] = (mk.close[t] / entry[active] - 1) * 100
-        held[active], why[active] = H, 3
+        if sell.any():
+            a = active[sell]
+            ret[a] = (opens[t[sell] + 1] / entry[a] - 1) * 100
+            held[a], why[a] = h + 1, 3 if h == H else 2
+            active = active[~sell]
     return [(float(r), int(d), _WHY[w]) for r, d, w in zip(ret, held, why)]
 
 
@@ -291,13 +305,13 @@ def learn_entry(markets, exit_model, exit_med, H, cost, safety_stop, step=2, ext
     step = _step_for(markets, lambda mk: mk.split[0][1] - H - 2 - mk.split[0][0], step, 1, MAX_ENTRY_ROWS)
     for mk in markets:
         lo, hi = mk.split[0]
-        idx = [i for i in range(lo, hi - H - 2, step) if mk.valid[i]]
+        idx = _eligible(mk, lo, hi, H, step)
         if not idx:
             continue
         res = simulate_exits(mk, idx, exit_model, exit_med, H, safety_stop, pol)
         for i, r in zip(idx, res):
             X.append(mk.X[i])
-            y.append(r[0] - getattr(mk, 'cost', cost))
+            y.append(net_return(r[0], getattr(mk, 'cost', cost)))
             w.append(1.0)
     nf = len(FEATURES)
     for row, ret, *weights in extra or []:
@@ -326,7 +340,7 @@ def _part_outcomes(mk, part, entry_model, entry_med, exit_model, exit_med, H, sa
     """Voor één coin en één periode: verwachte waarde per candle en de uitkomst als hij daar
     zou kopen (in één keer uitgerekend, zodat drempels snel te vergelijken zijn)."""
     lo, hi = mk.split[part]
-    cand = [i for i in range(lo, hi - H) if mk.valid[i]]
+    cand = _eligible(mk, lo, hi, H)
     if not cand:
         return {}, lo, hi
     q = entry_model.predict(_impute(mk.X[cand], entry_med))
@@ -348,15 +362,18 @@ def _find(ts, t):
     return j if j < len(ts) and ts[j] == t else None
 
 
-def market_move(bench, t0, t1):
+def market_move(bench, t0, t1, *, open_entry=False, open_exit=False):
     """Wat de markt deed tussen twee tijdstippen: gemiddelde koersverandering (%) van alle coins
     die op beide momenten een candle hebben. None als geen enkele coin dat heeft."""
     moves = []
     for m in bench:
         ts = _times(m)
         a, b = _find(ts, t0), _find(ts, t1)
-        if a is not None and b is not None and m.close[a] > 0:
-            moves.append((m.close[b] / m.close[a] - 1) * 100)
+        if a is not None and b is not None:
+            start = (m.open if open_entry else m.close)[a]
+            end = (m.open if open_exit else m.close)[b]
+            if start > 0:
+                moves.append((end / start - 1) * 100)
     return sum(moves) / len(moves) if moves else None
 
 
@@ -374,14 +391,42 @@ def portfolio(trades, markets, slots=2, start=100.0, accepted=None):
     mks = {m.pair: m for m in markets}
     for m in mks.values():
         _times(m)
-    entries = sorted(trades, key=lambda t: (int(mks[t['pair']].ts[t['i']]), t['pair']))
+    entries = sorted(trades, key=lambda t: (int(mks[t['pair']].ts[t.get('fill', t['i'])]), t['pair']))
     grid = sorted({int(mks[t['pair']].ts[j]) for t in trades
-                   for j in range(t['i'], min(t['i'] + max(1, t['held']), len(mks[t['pair']].ts) - 1) + 1)})
+                   for j in range(t.get('fill', t['i']), min(t['i'] + max(1, t['held']), len(mks[t['pair']].ts) - 1) + 1)})
     cash, excess, open_, k = start, 0.0, [], 0
     peak, dd, taken, skipped = start, 0.0, 0, 0
     under_since, under_max = None, 0
     for now in grid:
         # Eerst verkopen wat nu afloopt, dan kopen.
+        keep = []
+        for p in open_:
+            if p['exit_ts'] < now or (p['exit_ts'] == now and not p['intrabar']):
+                cash += p['alloc'] * (1 + p['ret'] / 100)
+                if p['mkt'] is not None:
+                    excess += p['alloc'] * (p['ret'] - p['mkt']) / 100
+            else:
+                keep.append(p)
+        open_ = keep
+        while k < len(entries) and int(mks[entries[k]['pair']].ts[entries[k].get('fill', entries[k]['i'])]) <= now:
+            t = entries[k]
+            k += 1
+            if len(open_) >= slots or any(p['pair'] == t['pair'] for p in open_):
+                skipped += 1
+                continue
+            m = mks[t['pair']]
+            alloc = cash / (slots - len(open_))
+            if alloc <= 0:
+                skipped += 1
+                continue
+            end = min(t['i'] + max(1, t['held']), len(m.ts) - 1)
+            cash -= alloc
+            open_.append({'pair': t['pair'], 'm': m, 'i': t.get('fill', t['i']), 'fill_price': m.open[t['fill']] if 'fill' in t else m.close[t['i']], 'cost': t.get('cost', 0), 'intrabar': t.get('why') == 'veiligheidsstop', 'alloc': alloc, 'ret': t['ret'], 'mkt': t.get('mkt'),
+                          'exit_ts': int(m.ts[end])})
+            if accepted is not None:
+                accepted.append(t)
+            taken += 1
+        # Stops binnen de candle volgen pas na alle aankopen aan de open.
         keep = []
         for p in open_:
             if p['exit_ts'] <= now:
@@ -391,25 +436,6 @@ def portfolio(trades, markets, slots=2, start=100.0, accepted=None):
             else:
                 keep.append(p)
         open_ = keep
-        while k < len(entries) and int(mks[entries[k]['pair']].ts[entries[k]['i']]) <= now:
-            t = entries[k]
-            k += 1
-            if len(open_) >= slots or any(p['pair'] == t['pair'] for p in open_):
-                skipped += 1
-                continue
-            m = mks[t['pair']]
-            equity = cash + sum(_value(p, now) for p in open_)
-            alloc = min(cash, equity / slots)
-            if alloc <= 0:
-                skipped += 1
-                continue
-            end = min(t['i'] + max(1, t['held']), len(m.ts) - 1)
-            cash -= alloc
-            open_.append({'pair': t['pair'], 'm': m, 'i': t['i'], 'alloc': alloc, 'ret': t['ret'], 'mkt': t.get('mkt'),
-                          'exit_ts': int(m.ts[end])})
-            if accepted is not None:
-                accepted.append(t)
-            taken += 1
         equity = cash + sum(_value(p, now) for p in open_)
         if equity >= peak:
             peak = equity
@@ -434,7 +460,7 @@ def _value(p, now):
     m = p['m']
     j = int(np.searchsorted(m.ts, now, side='right')) - 1
     j = max(p['i'], min(j, len(m.close) - 1))
-    return p['alloc'] * m.close[j] / m.close[p['i']]
+    return p['alloc'] * (1 + net_return((m.close[j] / p['fill_price'] - 1) * 100, p['cost']) / 100)
 
 
 def _by_regime(trades):
@@ -553,6 +579,17 @@ def entry_vol_regime(mk, i):
     return vol_regime(vol_ratio(atr, i)) if atr is not None else None
 
 
+def calibration(trades):
+    """Out-of-sample voorspelfout, alleen uitgevoerde trades. Geen bijstelling op de eindtest."""
+    rows = [(t['expected'], t['ret']) for t in trades if 'expected' in t]
+    if not rows:
+        return None
+    q, actual = np.asarray(rows).T
+    return {'n': len(rows), 'expectedPct': float(q.mean()), 'actualPct': float(actual.mean()),
+            'biasPct': float((actual - q).mean()), 'maePct': float(np.abs(actual - q).mean()),
+            'stressAvgPct': float(np.mean(net_return(actual, .2)))}
+
+
 def backtest(markets, part, entry_model, entry_med, exit_model, exit_med, H, cost, safety_stop, thresholds, cache=None, bench=None, regimes=None, slots=2, pol=(1, 0.0)):
     """Handelen zoals in het echt op een deel van de tijd (1 = validatie, 2 = eindtest):
     één positie per coin, kopen als de verwachte waarde > drempel, verkopen met het geleerde
@@ -573,16 +610,19 @@ def backtest(markets, part, entry_model, entry_med, exit_model, exit_med, H, cos
             if hi - lo < 10:
                 continue
             c_mk = getattr(mk, 'cost', cost)
-            bh.append((mk.close[hi - 1] / mk.close[lo] - 1) * 100 - c_mk)
+            bh.append(net_return((mk.close[hi - 1] / mk.close[lo] - 1) * 100, c_mk))
             i = lo
             while i < hi - 1:
                 o = oc.get(i)
                 if o and o[0] > thr:
                     ret, held, why = o[1]
                     end = min(i + held, len(mk.c) - 1)
-                    mkt = market_move(bench, int(mk.c[i][0]), int(mk.c[end][0]))
+                    # Voor een stop is het exacte intrabar-moment onbekend; slotkoers is
+                    # een benadering voor het marktvergelijkingscijfer.
+                    mkt = market_move(bench, int(mk.c[i + 1][0]), int(mk.c[end][0]),
+                                      open_entry=True, open_exit=why not in ('veiligheidsstop', 'einde data'))
                     reg = regimes.at(mk.pair, int(mk.c[i][0]) + mk.tf_ms) if regimes else None
-                    trades.append({'pair': mk.pair, 'i': i, 'ret': ret - c_mk, 'held': held, 'why': why, 'mkt': mkt, 'reg': reg,
+                    trades.append({'pair': mk.pair, 'i': i, 'fill': i + 1, 'ret': net_return(ret, c_mk), 'held': held, 'why': why, 'mkt': mkt, 'reg': reg, 'cost': c_mk, 'expected': o[0],
                                    'vol': entry_vol_regime(mk, i)})
                     i += max(1, held)
                 else:
@@ -611,6 +651,7 @@ def backtest(markets, part, entry_model, entry_med, exit_model, exit_med, H, cos
             # Uitgebreidere beoordeling (zie trade_metrics) en het resultaat per volatiliteit.
             **trade_metrics([t['ret'] for t in trades]),
             'byVolatility': _by_volatility(trades),
+            'calibration': calibration(trades),
             'byPair': {p: {'trades': sum(1 for t in trades if t['pair'] == p), 'totalPct': sum(t['ret'] for t in trades if t['pair'] == p)}
                        for p in {t['pair'] for t in trades}},
         }
@@ -654,7 +695,7 @@ def _fold(markets, a, b, H, rnd, recipe, fit_kw, pol, cost, safety, extra, regim
     try:
         # Op kalendertijd, net als de gewone splitsing (zie _time_split).
         _time_split(markets, H, a, b, test=False)
-        exit_model, exit_med = learn_exit(markets, H, rnd, lambda k: None, iters=recipe['look'], fit_kw=fit_kw, pol=pol)
+        exit_model, exit_med = learn_exit(markets, H, rnd, lambda k: None, iters=recipe['look'], fit_kw=fit_kw, pol=pol, safety_stop=safety)
         if exit_model is None:
             return None
         start = min(int(mk.c[min(mk.split[1][0], len(mk.c) - 1)][0]) for mk in markets)
@@ -671,12 +712,21 @@ def _fold(markets, a, b, H, rnd, recipe, fit_kw, pol, cost, safety, extra, regim
 def input_id(markets, recipe, safety, slots, extra, folds):
     """Hetzelfde recept op dezelfde invoer levert geen onafhankelijk nieuw bewijs."""
     digest = hashlib.sha256()
-    digest.update(json.dumps([FEATURES, recipe, safety, slots, extra, folds], sort_keys=True).encode())
+    digest.update(json.dumps(['next-open-v1', FEATURES, recipe, safety, slots, extra, folds], sort_keys=True).encode())
     for m in markets:
         digest.update(json.dumps([m.pair, m.cost, len(m.c)]).encode())
         digest.update(np.asarray(m.c, dtype='<f8').tobytes())
         digest.update(np.asarray(m.X, dtype='<f8').tobytes())
     return digest.hexdigest()
+
+
+def threshold_score(folds, thr):
+    """Netto portefeuilleresultaat telt, niet de som van honderden overlappende trades.
+    Straf een slechte periode en hoge terugval; een niet-handelen benchmark verdient 0."""
+    rows = [f['vals'][thr] for f in folds]
+    returns = [(r.get('portfolio') or {}).get('returnPct', r['totalPct']) for r in rows]
+    risk = max((r.get('maxDrawdownPct') or 0 for r in rows), default=0)
+    return sum(returns) + min(0, min(returns)) - .25 * risk
 
 
 def train_agent(cfg, recipe, fetch, pairs, log=print, progress=None, extra=None, seed=1):
@@ -711,11 +761,21 @@ def train_agent(cfg, recipe, fetch, pairs, log=print, progress=None, extra=None,
             continue
         if len(c) < WARMUP + 6 * H:
             continue
+        try:
+            prices = np.asarray(c, dtype=float)
+            if (prices.ndim != 2 or prices.shape[1] < 6 or not np.isfinite(prices).all()
+                    or np.any(prices[:, 1:5] <= 0) or np.any(np.diff(prices[:, 0]) <= 0)
+                    or np.any(prices[:, 2] < np.maximum(prices[:, 1], prices[:, 4]))
+                    or np.any(prices[:, 3] > np.minimum(prices[:, 1], prices[:, 4]))):
+                raise ValueError('ongeldige OHLCV')
+        except (ValueError, TypeError):
+            log(f'AI-trader: {pair} {tf} ongeldige koersen, overgeslagen')
+            continue
         mk = Market(pair, c, ctx, tf, cfg.get('featureCache'))
         # Werkelijke kosten van deze coin (gemeten door de bot), anders de ingestelde kosten.
         mk.cost = float((cfg.get('costs') or {}).get(pair, cost))
         markets.append(mk)
-    base = {'timeframe': tf, 'recipe': recipe, 'ok': False}
+    base = {'timeframe': tf, 'recipe': recipe, 'ok': False, 'executionVersion': 'next-open-v1'}
     if len(markets) < 1:
         return None, {**base, 'reason': 'Te weinig koersen voor dit recept'}
     # Leren, validatie en eindtest voor alle coins op dezelfde kalendertijd (geen lek via een coin
@@ -724,14 +784,13 @@ def train_agent(cfg, recipe, fetch, pairs, log=print, progress=None, extra=None,
     val_start = min(int(mk.c[min(mk.split[1][0], len(mk.c) - 1)][0]) for mk in markets)
     extra_all = extra or []
     extra = _before(extra_all, val_start)
-    if cfg.get('efficient'):
-        fingerprint = input_id(markets, recipe, safety, slots, extra or [], cfg.get('folds', True))
-        if fingerprint == cfg.get('previousInput'):
-            return None, {**base, 'duplicate': True, 'reason': 'De trainingsdata zijn ongewijzigd'}
-        base['inputId'] = fingerprint
+    fingerprint = input_id(markets, recipe, safety, slots, extra or [], cfg.get('folds', True))
+    if fingerprint == cfg.get('previousInput'):
+        return None, {**base, 'duplicate': True, 'reason': 'De trainingsdata zijn ongewijzigd'}
+    base['inputId'] = fingerprint
     step('agent', 1, 5, f'AI-trader {tf}: leren wanneer verkopen')
     exit_model, exit_med = learn_exit(markets, H, rnd, lambda k: step('agent', 1, 5, f"AI-trader {tf}: verkopen leren, stap {k + 1}/{recipe['look']}"),
-                                      iters=recipe['look'], fit_kw=fit_kw, pol=pol)
+                                      iters=recipe['look'], fit_kw=fit_kw, pol=pol, safety_stop=safety)
     if exit_model is None:
         return None, {**base, 'reason': 'Te weinig voorbeelden om verkopen te leren'}
     step('agent', 2, 5, f'AI-trader {tf}: leren wanneer kopen')
@@ -778,14 +837,14 @@ def train_agent(cfg, recipe, fetch, pairs, log=print, progress=None, extra=None,
     # Koopdrempel: het meeste resultaat over alle periodes samen (genoeg trades in de laatste).
     best = None
     for thr, v in vals.items():
-        total = sum(f['vals'][thr]['totalPct'] for f in folds)
+        total = threshold_score(folds, thr)
         if v['trades'] >= max(10, len(markets) * 2) and (best is None or total > best[2]):
             best = (thr, v, total)
     if best is None:
         return None, {**base, 'reason': 'Op de validatie vond hij geen drempel met genoeg trades'}
     thr, val = best[0], best[1]
     fold_rows = [{'period': f['period'], **{x: f['vals'][thr].get(x) for x in ('trades', 'avgPct', 'totalPct', 'edgePct', 'maxDrawdownPct')}} for f in folds]
-    fold_pos = sum(1 for f in fold_rows if f['trades'] and f['totalPct'] > 0)
+    fold_pos = sum(1 for f in folds if f['vals'][thr]['trades'] and f['vals'][thr]['portfolio']['returnPct'] > 0)
     # Coins kiezen, ook op de validatie (alle periodes samen): alleen coins waar hij daar winst maakte.
     bp = {}
     for f in folds:
@@ -802,7 +861,7 @@ def train_agent(cfg, recipe, fetch, pairs, log=print, progress=None, extra=None,
     days_test = sum(max(0, mk.split[2][1] - mk.split[2][0]) for mk in chosen) / len(chosen) * TF_MIN.get(tf, 15) / 1440
     # Alleen goed als hij ook beter deed dan meedobberen met de markt tijdens zijn trades.
     # En alleen als het in de meeste periodes werkte (alle op één na), niet in één toevallig goede.
-    ok = bool(val['totalPct'] > 0 and test['trades'] >= MIN_TEST_TRADES and (test['avgPct'] or 0) >= MIN_TEST_AVG
+    ok = bool(val['totalPct'] > 0 and val['portfolio']['returnPct'] > 0 and test['portfolio']['returnPct'] > 0 and test['trades'] >= MIN_TEST_TRADES and (test['avgPct'] or 0) >= MIN_TEST_AVG
               and (test.get('edgePct') is None or test['edgePct'] > 0) and fold_pos >= max(1, len(fold_rows) - 1))
     periods = {name: [when(lo), when(hi - 1)] for name, (lo, hi) in zip(('leren', 'validatie', 'eindtest'), ref.split)}
     report = {**base, 'ok': ok, 'threshold': thr, 'validation': val, 'test': test, 'testDays': round(days_test, 1), 'periods': periods,
@@ -834,7 +893,7 @@ def _importance(model, names, markets, med, H, n=3000):
             h = int(rng.integers(1, H - 1))
             t = i + h
             if t < len(mk.c) and mk.valid[t]:
-                rows.append(list(mk.X[t]) + pos_state(mk.close[i], mk.close[t], mk.high[i:t + 1].max(), h))
+                rows.append(list(mk.X[t]) + pos_state(mk.open[i + 1], mk.close[t], max(mk.open[i + 1], mk.high[i + 1:t + 1].max()), h))
     X = _impute(np.array(rows, dtype=float), med)
     base = model.predict(X)
     out = []

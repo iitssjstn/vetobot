@@ -205,7 +205,22 @@ export function validateModel(m, extraFeatures = []) {
   // Een model mag een deel van de kenmerken gebruiken (oudere modellen hebben er minder).
   if (!Array.isArray(m.features) || !m.features.length || m.features.some((k) => !FEATURES.includes(k) && !extraFeatures.includes(k))) return 'Het model gebruikt andere kenmerken dan deze versie van vetobot; update de bot of de trainer';
   if (!Array.isArray(m.trees) || !m.trees.length || !Array.isArray(m.medians) || m.medians.length !== m.features.length) return 'Model is onvolledig';
-  if (!Number.isFinite(m.init) || !Number.isFinite(m.learningRate)) return 'Model is onvolledig';
+  if (!Number.isFinite(m.init) || !Number.isFinite(m.learningRate) || !m.medians.every(Number.isFinite)) return 'Model is onvolledig';
+  // De trainer exporteert bomen in ouder-voor-kind-volgorde. Daardoor is elke cyclus,
+  // ontbrekend kind, onbereikbare knoop of ongeldige feature vóór gebruik te herkennen.
+  for (const t of m.trees) {
+    const n = t?.l?.length;
+    if (!n || !['f', 't', 'l', 'r', 'v'].every((k) => Array.isArray(t[k]) && t[k].length === n && t[k].every(Number.isFinite))) return 'Ongeldige modelboom';
+    const parents = new Uint32Array(n);
+    for (let i = 0; i < n; i++) {
+      if (t.l[i] === -1 && t.r[i] === -1) continue;
+      if (!Number.isInteger(t.f[i]) || t.f[i] < 0 || t.f[i] >= m.features.length) return 'Ongeldige modelboom';
+      for (const kid of [t.l[i], t.r[i]]) {
+        if (!Number.isInteger(kid) || kid <= i || kid >= n || ++parents[kid] !== 1) return 'Ongeldige modelboom';
+      }
+    }
+    if (parents.slice(1).some((n) => n !== 1)) return 'Ongeldige modelboom';
+  }
   return null;
 }
 
