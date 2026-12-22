@@ -655,6 +655,10 @@
         <div class="panel-h"><h2><svg class="i"><use href="#i-pulse"/></svg>AI-trader</h2><span class="hint" id="ag-hint"></span></div>
         <div class="panel-b" id="ag-body"></div>
       </div>
+      <div class="panel gap" id="ag-research" hidden>
+        <div class="panel-h"><h2>Leeronderzoek</h2><span class="badge soft">Simulatie</span></div>
+        <div class="panel-b" id="ag-research-body" style="overflow-wrap:anywhere"></div>
+      </div>
       <div class="panel gap" id="tr-think-panel" hidden>
         <div class="panel-h"><h2><svg class="i"><use href="#i-chat"/></svg>Wat denkt het model?</h2><span class="hint">nieuwste onderaan</span></div>
         <div class="think" id="think-list"></div>
@@ -675,6 +679,15 @@
             <div><label for="ag-pause">Pauze tussen rondes (min)</label><input id="ag-pause" type="number" min="0" max="720" step="1"></div>
             <div><label for="ag-hours">Leeruren (leeg = doorlopend)</label><input id="ag-hours" type="text" placeholder="bijv. 0-7 of 1,2,3" autocomplete="off"></div>
             <div><label>Candle-tijden die hij mag proberen</label><div class="chips" id="ag-tfs" style="margin:0"><label class="chip" style="padding:4px 10px;cursor:pointer"><input type="checkbox" value="5m"> 5m</label><label class="chip" style="padding:4px 10px;cursor:pointer"><input type="checkbox" value="15m"> 15m</label><label class="chip" style="padding:4px 10px;cursor:pointer"><input type="checkbox" value="30m"> 30m</label><label class="chip" style="padding:4px 10px;cursor:pointer"><input type="checkbox" value="1h"> 1h</label><label class="chip" style="padding:4px 10px;cursor:pointer"><input type="checkbox" value="2h"> 2h</label><label class="chip" style="padding:4px 10px;cursor:pointer"><input type="checkbox" value="4h"> 4h</label></div></div>
+          </div>
+          <div id="ag-options" hidden>
+            <h3>Experimenten</h3>
+            <div class="fields">
+              <div><label for="ag-efficient">Dubbele invoer en kansloze nieuwe recepten</label><select id="ag-efficient"><option value="0">Gewoon trainen</option><option value="1">Overslaan of vroeg stoppen</option></select></div>
+              <div><label for="ag-every">AI-speeltuin op de VPS</label><select id="ag-every"><option value="0">Uit</option><option value="1">Elke ronde</option><option value="5">Elke 5 rondes</option><option value="10">Elke 10 rondes</option><option value="25">Elke 25 rondes</option></select></div>
+              <div><label for="ag-parallel">Uitdagers bij de volgende vooruittoets</label><select id="ag-parallel"><option value="0">Eén</option><option value="1">Maximaal drie</option></select></div>
+            </div>
+            <p class="muted">De speeltuin gebruikt extra rekentijd. Bij meerdere uitdagers geldt een strengere promotietoets. Een lopende toets houdt zijn oorspronkelijke instellingen.</p>
           </div>
           <div class="row-actions"><button class="btn primary" type="submit">Opslaan</button><span class="msg" id="ag-msg"></span></div>
         </form>
@@ -2242,6 +2255,7 @@ function renderTrainer() {
   const d = trData; if (!d) return;
   const nl = (v, dd = 1) => v == null ? '–' : Number(v).toFixed(dd).replace('.', ',');
   const when = (iso) => iso ? esc(String(iso).replace('T', ' ').slice(0, 16)) : '–';
+  if (!d.configured || !d.trainer?.agent) renderLab(null, nl);
   if (!d.configured) {
     $('tr-badge').innerHTML = '<span class="badge soft">niet gekoppeld</span>';
     $('tr-now').innerHTML = `<p style="margin:0">Er is nog geen trainer gekoppeld. Zet de trainer op je VPS (zie de README onder "Eigen model") en vul het adres en de code in bij <a href="#" data-go="settings" data-anchor="mlpanel">Instellingen → Trainer-koppeling</a>.</p>`;
@@ -2743,7 +2757,51 @@ document.addEventListener('click', async (e) => {
     if (hlLast) helpersRender(...hlLast);
   }
 });
+function renderLab(a, nl) {
+  const box = $('ag-research');
+  box.hidden = !a?.labSupported;
+  $('ag-options').hidden = box.hidden;
+  if (box.hidden) return;
+  const lab = a.lab ?? {};
+  const progress = a.busy && a.progress?.total > 0 ? a.progress : null;
+  const percent = v => Number.isFinite(v) ? nl(v,2)+'%' : '–';
+  const value = v => `<span class="${cls(v)}">${percent(v)}</span>`;
+  const phaseInfo = Object.entries(lab.phases ?? {}).map(([name,p]) =>
+    `${esc(name)} · ${p.fitted ? 'eigen model' : 'basismodel'} (${esc(p.train)} leerregels, ${esc(p.validation)} validatie)`);
+  const results = lab.results?.length ? `
+    <p>${time(lab.start)} – ${time(lab.end)} · ${esc(lab.slots)} posities maximaal · ${esc(lab.validation)} meetpunten</p>
+    <div class="scroll">${table(lab.results, [
+      ['Fictieve portefeuille', r=>esc(r.name)], ['Trades',r=>esc(r.trades)+(r.trades<30?' · weinig data':''),'r'],
+      ['Netto',r=>r.trades ? value(r.net) : '–','r'], ['Met 0,20 pp extra kosten',r=>r.trades ? value(r.stress) : '–','r'],
+      ['Terugval',r=>percent(r.dd),'r'], ['Kosten per trade',r=>percent(r.cost),'r']
+    ])}</div>
+    <p class="muted">Validatie op historische koersen. Aankoop op de volgende opening, verkoop na 6 candles. Basisdrempel 0,20%, strenger 0,50%. De vroege variant verkoopt na 3 candles. Geen stops of echte orders.</p>
+    ${Number.isFinite(lab.earlyDelta) ? `<p>Voor dezelfde instappen als de basis leverde eerder verkopen gemiddeld <b>${nl(lab.earlyDelta,3)} procentpunt</b> verschil op.</p>` : ''}
+    <div class="vb-line" style="margin:12px 0"><b>Terugval per portefeuille</b><span>Schaal 0–100%</span></div>
+    ${lab.results.map(r=>`<div class="vb-line"><span>${esc(r.name)}</span><progress aria-label="Terugval ${esc(r.name)}" style="accent-color:var(--down);width:45%" max="100" value="${Number(r.dd)}"></progress></div>`).join('')}
+    <div style="margin-top:16px"><b>Marktfasen en voorspellende kenmerken</b>
+      <p>${phaseInfo.join('<br>')}</p>
+      <p>Extra gemiddelde absolute fout wanneer één kenmerk wordt verschoven, in procentpunten. Hogere waarden wijzen op meer voorspellende informatie in deze periode.</p>
+      ${(lab.features ?? []).map(f=>`<div class="vb-line"><span>${esc(f.name)}</span><b>+${nl(f.delta,4)}</b></div>`).join('') || 'Geen verbetering gemeten.'}
+    </div>` : '';
+  $('ag-research-body').innerHTML = `
+    ${progress ? `<p>${esc(progress.text)}</p><progress style="width:100%" value="${Number(progress.done)}" max="${Number(progress.total)}" aria-label="Trainingsfase"></progress>` : ''}
+    <div class="vb-line"><span>Dubbele rondes overgeslagen <b>${esc(a.duplicates)}</b></span><span>Vroeg gestopt <b>${esc(a.pruned)}</b></span></div>
+    <h3>AI-speeltuin · ${a.config?.labEvery ? 'aan' : 'uit'}</h3>
+    ${lab.at ? `<p>Laatste simulatie · ${time(lab.at)} · ${esc(lab.recipe)}</p>` : ''}
+    ${results || `<p>${esc(lab.reason ?? 'Nog geen simulatie. Kies een frequentie bij Instellingen AI-trader.')}</p>`}
+    <p class="muted">Onderzoek op validatiedata. Deze resultaten tellen niet mee bij promotie.</p>
+    <h3>Herhaald verlies per coin · Bitvavo</h3>
+    <div class="scroll">${table(a.losses ?? [], [
+      ['Coin',r=>esc(r.pair)], ['Modus',r=>esc(r.mode)], ['Trades',r=>esc(r.trades),'r'],
+      ['Verwacht',r=>percent(r.expected),'r'], ['Behaald',r=>value(r.avg),'r'],
+      ['Mogelijk door kosten¹',r=>esc(r.costOnly),'r'], ['Recept en versie',r=>esc(r.recipe+' · '+r.version)]
+    ], 'Geen herhaald verlies gevonden of nog te weinig trades.')}</div>
+    <p class="muted">De laatste 20–40 trades per versie en coin, met verlies in beide helften. ¹ Aantal verliezers dat zonder de gemeten kosten op nul of hoger zou uitkomen. Signaal voor onderzoek, geen automatische uitsluiting.</p>`;
+}
+
 function renderAgent(t, nl) {
+  renderLab(t?.agent, nl);
   const a = t?.agent;
   $('tr-agent-panel').hidden = !a;
   document.querySelectorAll('[data-agentpanel]').forEach((el) => { el.hidden = !a; });
@@ -2792,6 +2850,10 @@ function renderAgent(t, nl) {
     ['Status', (r) => `<span class="badge ${RC_STATUS[r.status] ?? 'soft'}">${esc(r.status)}</span>`],
   ], '', 'pulse') : '';
   if (!agDirty) {
+    $('ag-efficient').value = a.config?.efficient ? '1' : '0';
+    $('ag-every').value = String(a.config?.labEvery ?? 0);
+    $('ag-parallel').value = a.parallelEnv || a.config?.parallel ? '1' : '0';
+    $('ag-parallel').disabled = !!a.parallelEnv;
     $('ag-on').value = a.enabled ? '1' : '0';
     $('ag-stop').value = a.config?.safetyStopPct ?? 10;
     $('ag-pause').value = a.config?.pauseMinutes ?? 1;
@@ -2803,7 +2865,7 @@ function renderAgent(t, nl) {
     document.querySelectorAll('#ag-tfs input').forEach((el) => { el.checked = tfs.includes(el.value); });
   }
 }
-['ag-on', 'ag-stop', 'ag-pause', 'ag-pool', 'ag-hours', 'ag-maxcoins'].forEach((id) => $(id).addEventListener('input', () => { agDirty = true; }));
+['ag-every', 'ag-efficient', 'ag-parallel', 'ag-on', 'ag-stop', 'ag-pause', 'ag-pool', 'ag-hours', 'ag-maxcoins'].forEach((id) => $(id).addEventListener('input', () => { agDirty = true; }));
 // Alle coins met genoeg volume: dezelfde drempel als bij Instellingen → Coins; per leerronde hooguit zoveel coins
 // (de grootste op volume), omdat meer coins meer rekentijd en geheugen op de leerserver kosten.
 function agPoolHelp() {
@@ -2819,6 +2881,8 @@ $('ag-form').onsubmit = async (e) => {
   const msg = (t2, c2) => { $('ag-msg').className = `msg ${c2 ?? ''}`; $('ag-msg').textContent = t2; };
   try {
     await api('api/admin/trainer/agent', { enabled: $('ag-on').value === '1', safetyStopPct: Number($('ag-stop').value), pauseMinutes: Number($('ag-pause').value), hours: $('ag-hours').value.trim(), coinPool: $('ag-pool').value,
+      ...($('ag-options').hidden ? {} : { efficient: $('ag-efficient').value === '1', labEvery: Number($('ag-every').value),
+        ...($('ag-parallel').disabled ? {} : { parallel: $('ag-parallel').value === '1' }) }),
       ...($('ag-pool').value === 'volume' ? { maxCoins: Number($('ag-maxcoins').value) || 60 } : {}),
       timeframes: [...document.querySelectorAll('#ag-tfs input:checked')].map((el) => el.value) });
     agDirty = false;
