@@ -1933,7 +1933,7 @@ export class Bot {
   // dit recept daarna zelf live heeft toegestaan.
   agentAllowed(agent) {
     if (agent.stage === 'geblokkeerd') return false;
-    if (this.mode === 'live') return (this.agentLiveReady(agent) && this.settings.agentLive.approved.includes(agent.recipeKey)) || this.agentRiskyActive(agent);
+    if (this.mode === 'live') return !agent.cacheUnverified && ((this.agentLiveReady(agent) && this.settings.agentLive.approved.includes(agent.recipeKey)) || this.agentRiskyActive(agent));
     return agent.stage === 'getest' || agent.stage === 'bewezen' || (agent.stage === 'oefenen' && this.strategy.mlTrialPaper !== 0);
   }
 
@@ -1943,7 +1943,7 @@ export class Bot {
   }
 
   agentLiveReady(agent) {
-    return Boolean(agent?.liveCheck?.allMet) && agent.stage !== 'geblokkeerd';
+    return Boolean(agent?.liveCheck?.allMet) && agent.stage !== 'geblokkeerd' && !agent.cacheUnverified;
   }
 
   // Kiest de AI-trader zelf de inzet, en leveren zijn grotere inzetten meer op dan jouw gewone inzet?
@@ -1958,7 +1958,7 @@ export class Bot {
 
   // Live op eigen risico mag alleen voor recepten die de backtests haalden (getest of betrouwbaar).
   agentRiskyStage(agent) {
-    return agent?.stage === 'getest' || agent?.stage === 'bewezen';
+    return !agent?.cacheUnverified && (agent?.stage === 'getest' || agent?.stage === 'bewezen');
   }
 
   // Live winst/verlies van een recept sinds je het op eigen risico live zette (gesloten + open, na kosten).
@@ -1982,6 +1982,7 @@ export class Bot {
   // Waarom mag dit recept live niet handelen? Met de naam van het recept, zodat je ziet welk recept het is.
   #liveBlockedWhy(agent) {
     const key = agent.recipeKey ?? '–';
+    if (agent.cacheUnverified) return 'wacht op bevestiging van het geladen recept door de leerserver';
     const r = this.settings.agentLive.risky?.[agent.recipeKey];
     if (r && !this.agentRiskyStage(agent)) return `recept ${key} staat op "${agent.stage}"; op eigen risico mag alleen een getest of betrouwbaar recept`;
     if (r) return `recept ${key} heeft de verliesgrens van € ${r.maxLossEur.toFixed(2)} bereikt`;
@@ -2000,6 +2001,7 @@ export class Bot {
     const main = this.strategy.agentMode && !this.following ? this.getAgent?.() : null;
     if (!main || this.mode !== 'live') return;
     for (const a of agentParts(main)) {
+      if (a.cacheUnverified) continue; // toestemming bewaren totdat de trainer het recept opnieuw heeft bevestigd
       const risky = this.settings.agentLive.risky?.[a.recipeKey];
       if (risky) {
         const { pnlEur, trades } = this.agentRiskyLoss(a.recipeKey);

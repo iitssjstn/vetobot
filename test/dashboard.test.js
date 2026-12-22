@@ -95,6 +95,8 @@ test('dashboard toont ontbrekende of onbruikbare geselecteerde recepten, ook als
   assert.match(el.innerHTML,/Geen geselecteerd recept kan live handelen/);
   api.renderDashAlerts({...base, agentLiveSelected:1, agent:{recipes:[{approved:true,allowed:false}]}});
   assert.match(el.innerHTML,/Geen geselecteerd recept kan live handelen/);
+  api.renderDashAlerts({...base,agentLiveSelected:1,agent:{cacheUnverified:true,recipes:[{approved:true,allowed:false,cacheUnverified:true}]}});
+  assert.match(el.innerHTML,/Recepten geladen, wachten op de leerserver/);
   api.renderDashAlerts({...base, agentLiveSelected:1, agent:{recipes:[{approved:true,allowed:true}]}});
   assert.equal(el.innerHTML,'');
   api.renderDashAlerts({...base, agentLiveSelected:1, agent:{recipes:[{risky:{},allowed:true}]}});

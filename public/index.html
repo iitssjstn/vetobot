@@ -1981,6 +1981,8 @@ function renderDashAlerts(s) {
     if (s.mode === 'live') {
       if (selectedCount === 0) {
         out.push(alert('Geen live-recepten geselecteerd', 'De AI-trader koopt live niets. Open posities worden nog wel bewaakt. Bekijk de recepten bij AI & leren.', toLive));
+      } else if (s.agent?.cacheUnverified || (!available && selected.some((r) => r.cacheUnverified))) {
+        out.push(alert('Recepten geladen, wachten op de leerserver', 'Je selectie is bewaard. Nieuwe live-aankopen wachten totdat de leerserver de recepten heeft bevestigd. Open posities worden nog wel bewaakt.', toLive));
       } else if (!s.agent || !available) {
         out.push(alert('Geen geselecteerd recept kan live handelen', 'De geselecteerde recepten zijn niet beschikbaar of voldoen niet meer aan de toelatingseisen. Open posities worden nog wel bewaakt.', toLive));
       }

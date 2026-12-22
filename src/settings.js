@@ -192,6 +192,18 @@ export class Settings {
     if (saved.venuePairs && typeof saved.venuePairs === 'object') this.data.venuePairs = saved.venuePairs;
     if (BYBIT_HOSTS.includes(saved.bybitHost)) this.data.bybitHost = saved.bybitHost;
     if (saved.venueLive && typeof saved.venueLive === 'object') this.data.venueLive = saved.venueLive;
+    // Live-recepten zijn een expliciete gebruikerskeuze. Herstel ook de oorspronkelijke
+    // verliesgrens en startdatum; bij een herstart mag het risicobudget nooit opnieuw beginnen.
+    if (saved.agentLive && typeof saved.agentLive === 'object') {
+      const { approved, risky, changedAt } = saved.agentLive;
+      this.data.agentLive = {
+        approved: [...new Set((Array.isArray(approved) ? approved : []).filter((k) => typeof k === 'string' && k.length > 0))],
+        risky: Object.fromEntries(Object.entries(risky && typeof risky === 'object' && !Array.isArray(risky) ? risky : {})
+          .filter(([k, r]) => k && Number.isFinite(r?.maxLossEur) && r.maxLossEur >= 1 && r.maxLossEur <= 100000000
+            && typeof r.at === 'string' && Number.isFinite(Date.parse(r.at)))),
+        ...(typeof changedAt === 'string' ? { changedAt } : {}),
+      };
+    }
     // Welke coins: alleen opslaan als de gebruiker het ooit koos (oud settings.json: "Eigen lijst", ongewijzigd).
     if (saved.coins && typeof saved.coins === 'object') this.data.coins = normalCoins(saved.coins);
   }

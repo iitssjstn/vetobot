@@ -16,6 +16,8 @@ test('alle instellingen blijven na een herstart behouden', () => {
   a.setStrategy({ agentMode: 1, agentVeto: 0, mlBandit: 1, agentExplore: 1 });
   a.setRisk({ limitOrders: 2, maxHoldMinutes: 60, reinvestPct: 50, watchSeconds: 10 });
   a.setFollow(true);
+  a.setAgentLive('test-recept',true);
+  a.setAgentLiveRisky('test-risico',25);
   // "Herstart": nieuwe instantie die van schijf leest
   const b = new Settings(dir, defaults);
   assert.equal(b.ai.failMode, 'approve');
@@ -31,4 +33,7 @@ test('alle instellingen blijven na een herstart behouden', () => {
   assert.deepEqual(b.data.ai, a.data.ai);
   assert.deepEqual(b.data.strategy, a.data.strategy);
   assert.deepEqual(b.data.risk, a.data.risk);
+  assert.deepEqual(b.agentLive, a.agentLive);
+  b.setFollow(false); // een latere opslag mag de selectie ook niet wissen
+  assert.deepEqual(new Settings(dir,defaults).agentLive,a.agentLive);
 });
