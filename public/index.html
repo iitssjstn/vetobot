@@ -1960,30 +1960,42 @@ function renderHealth(h) {
 
 // Koopt de bot nog iets? Alleen de AI-trader en de zelflerende strategieën kopen; een volger koopt mee met de leider.
 const noBuyer = (s) => !s?.follow?.enabled && Number(s?.strategy?.agentMode ?? 0) !== 1 && Number(s?.strategy?.mlBandit ?? 0) !== 1;
-// Waarschuwingen bovenaan de homepage, alleen live: anders lijkt alles goed terwijl de bot niets koopt.
+// Waarschuwingen bovenaan de homepage: onderscheid toestemming, beschikbaarheid en handelsstatus.
 function renderDashAlerts(s) {
   const el = $('dash-alerts');
   if (!el) return;
   const out = [];
   const admin = me?.role === 'admin';
-  const toLive = admin ? ' <button class="btn sm" type="button" data-goto="trainer" data-anchor="ag-live">Naar Live-toelating</button>' : '';
-  // AI-trader en strategieën allebei uit: de bot koopt niets nieuws (de vroegere klassieke strategie is weg).
+  const toLive = admin ? ' <button class="btn sm" type="button" data-goto="learning" data-anchor="ag-live">Naar Live-toelating</button>' : '';
+  const alert = (heading, detail, action = '') => `<div class="alert err" style="margin:0 0 12px">${icon('alert')}<div><b>${heading}:</b> ${detail}${action}</div></div>`;
   if (noBuyer(s)) {
-    out.push(`<div class="alert err" style="margin:0 0 12px">${icon('alert')}<div><b>De bot koopt niets nieuws:</b> de AI-trader en de strategieën staan uit. Open posities worden wel bewaakt en verkocht. <button class="btn sm" type="button" data-goto="settings" data-anchor="strategy">Naar Strategie</button></div></div>`);
+    out.push(alert('De bot koopt niets nieuws', 'De AI-trader en de strategieën staan uit. Open posities worden wel bewaakt en verkocht.', ' <button class="btn sm" type="button" data-goto="settings" data-anchor="strategy">Naar Strategie</button>'));
+  }
+  const agentOn = Number(s.strategy?.agentMode ?? 0) === 1 && !s.follow?.enabled;
+  if (agentOn) {
+    const recs = s.agent?.recipes ?? [];
+    const selected = recs.filter((r) => r.approved || r.risky);
+    const missing = s.agent?.missingLive ?? [];
+    const selectedCount = s.agentLiveSelected ?? selected.length + missing.length;
+    const available = selected.some((r) => r.allowed ?? (r.approved && r.ready || Boolean(r.risky && r.riskyAllowed && r.risky.lossEur > -r.risky.maxLossEur)));
+    if (s.mode === 'live') {
+      if (selectedCount === 0) {
+        out.push(alert('Geen live-recepten geselecteerd', 'De AI-trader koopt live niets. Open posities worden nog wel bewaakt. Bekijk de recepten bij AI & leren.', toLive));
+      } else if (!s.agent || !available) {
+        out.push(alert('Geen geselecteerd recept kan live handelen', 'De geselecteerde recepten zijn niet beschikbaar of voldoen niet meer aan de toelatingseisen. Open posities worden nog wel bewaakt.', toLive));
+      }
+      if (missing.length) {
+        out.push(alert(`${missing.length} live recept(en) niet bij de bot`, 'Daarmee handelt hij nu niet.', toLive));
+      }
+    } else if (!s.agent || (recs.length > 0 && recs.every((r) => r.allowed === false))) {
+      // Paper selecteert recepten automatisch; live-toestemming is hier niet nodig.
+      out.push(alert('Geen AI-recept beschikbaar voor paper', 'De AI-trader heeft momenteel geen bruikbaar recept om mee te kopen.', admin ? ' <button class="btn sm" type="button" data-goto="learning" data-anchor="ag-live">Naar AI & leren</button>' : ''));
+    }
   }
   if (s.mode === 'live') {
-    const agentOn = Number(s.strategy?.agentMode ?? 0) === 1 && !s.follow?.enabled;
-    const recs = s.agent?.recipes ?? [];
-    const liveOn = recs.filter((r) => r.approved || r.risky);
-    if (agentOn && s.agent && !liveOn.length) {
-      out.push(`<div class="alert err" style="margin:0 0 12px">${icon('alert')}<div><b>De AI-trader koopt live niets:</b> er staat geen recept live. Open posities worden nog wel bewaakt. Zet een recept live (toegestaan of op eigen risico).${toLive}</div></div>`);
-    }
-    if (agentOn && s.agent?.missingLive?.length) {
-      out.push(`<div class="alert err" style="margin:0 0 12px">${icon('alert')}<div><b>${s.agent.missingLive.length} live recept(en) niet bij de bot:</b> daarmee handelt hij nu niet.${toLive}</div></div>`);
-    }
     const bb = s.safety?.buyBlock;
     if (bb?.blocked) {
-      out.push(`<div class="alert err" style="margin:0 0 12px">${icon('alert')}<div><b>Nieuwe aankopen staan stil:</b> ${esc((bb.reasons ?? []).join('; '))}. Bewaken en verkopen gaan door. <button class="btn sm" type="button" data-goto="positions">Naar Live-veiligheid</button></div></div>`);
+      out.push(alert('Nieuwe aankopen staan stil', `${esc((bb.reasons ?? []).join('; '))}. Bewaken en verkopen gaan door.`, ' <button class="btn sm" type="button" data-goto="positions">Naar Live-veiligheid</button>'));
     }
   }
   el.innerHTML = out.join('');

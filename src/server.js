@@ -8,7 +8,7 @@ import { COOKIE, readCookie } from './users.js';
 import { SECRET_NAMES, remapAiKeys } from './secrets.js';
 import { NOTIFY_EVENTS } from './notify.js';
 import { aiLabel } from './ai.js';
-import { allAgentParts } from './agents.js';
+import { agentParts, allAgentParts } from './agents.js';
 import { analyzeTrades } from './analysis.js';
 import { AI_PROVIDERS, MAX_PAIRS, TIMEFRAMES, RISK_LIMITS, STRATEGY_LIMITS } from './settings.js';
 import { VENUES, VENUE_IDS, liveAllowedOnVenue, checkAccordInput, quoteFor } from './venue.js';
@@ -320,18 +320,21 @@ export function createApp({ users, manager, log = console }) {
       lastSummary: bot.store.state.lastSummary ?? null,
       bandit: bot.banditSummary(),
       thoughts: bot.thoughts.slice(-40),
+      // Ook beschikbaar als de leerserver nog geen model heeft aangeleverd.
+      agentLiveSelected: new Set([...settings.agentLive.approved, ...Object.keys(settings.agentLive.risky ?? {})]).size,
       agent: (() => {
         const a = bot.getAgent?.();
         if (!a) return null;
         // Per recept dat de bot kan gebruiken: haalt het de eisen voor live, en heb jij het live toegestaan?
         // Ook de extra recepten die de leerserver meestuurde (om live te zetten).
         const parts = allAgentParts(a);
+        const allowed = new Set(agentParts(a).filter((p) => bot.agentAllowed(p)).map((p) => p.recipeKey));
         const { approved, risky } = settings.agentLive;
         // Live gezet maar niet (meer) bij de bot: dan kan hij er niet mee handelen. Laten zien.
         const present = new Set(parts.map((p) => p.recipeKey));
         const missing = [...new Set([...approved, ...Object.keys(risky ?? {})])].filter((k) => !present.has(k));
         return { timeframe: a.timeframe, stage: a.stage, coins: a.coins ?? null, allowed: bot.agentAllowed(a), live: a.live ?? null, team: bot.agentTeam(),
-          recipes: [...new Map(parts.map((p) => [p.recipeKey, { recipe: p.recipeKey, stage: p.stage, extra: Boolean(p.extra), stale: Boolean(p.stale), ready: bot.agentLiveReady(p), approved: approved.includes(p.recipeKey),
+          recipes: [...new Map(parts.map((p) => [p.recipeKey, { recipe: p.recipeKey, stage: p.stage, extra: Boolean(p.extra), stale: Boolean(p.stale), ready: bot.agentLiveReady(p), approved: approved.includes(p.recipeKey), allowed: allowed.has(p.recipeKey),
             riskyAllowed: bot.agentRiskyStage(p),
             risky: risky[p.recipeKey] ? { ...risky[p.recipeKey], lossEur: +bot.agentRiskyLoss(p.recipeKey).pnlEur.toFixed(2), trades: bot.agentRiskyLoss(p.recipeKey).trades } : null,
             checks: p.liveCheck?.checks ?? [],
