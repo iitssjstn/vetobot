@@ -155,6 +155,13 @@ export class Settings {
     // blijven bewaakt; de bot gaat zelf naar paper zodra ze dicht zijn), maar zonder nieuwe aankopen.
     const wantMode = saved.mode ?? (defaults.liveTrading ? 'live' : 'paper');
     const liveOk = liveAllowedOnVenue(exchange, { venueLive: saved.venueLive });
+    this.resetDefaults = {
+      strategy: Object.fromEntries(Object.keys(STRATEGY_LIMITS).map((k) => [k, defaults.strategy?.[k] ?? DEFAULT_VALUES[k] ?? (DEFAULT_ON.has(k) ? 1 : 0)])),
+      risk: Object.fromEntries(Object.keys(RISK_LIMITS).map((k) => [k, defaults.risk?.[k] ?? PUMP_DEFAULTS[k] ?? (DEFAULT_ON.has(k) ? 1 : 0)])),
+      pairs: [...(defaults.pairs ?? saved.pairs ?? [])],
+      timeframe: defaults.timeframe,
+      checkIntervalMinutes: defaults.checkIntervalMinutes,
+    };
     this.data = {
       mode: wantMode === 'live' && !liveOk.ok && !liveOk.stopped ? 'paper' : wantMode,
       ai: {
@@ -166,13 +173,13 @@ export class Settings {
       },
       // Ontbreekt een instelling, dan 0 (uit); alleen de kleinste live-start, de eigen inzet van de AI-trader (die
       // alleen werkt als je een maximale inzet instelt) en de volatiliteitscheck staan standaard aan.
-      strategy: Object.fromEntries(Object.keys(STRATEGY_LIMITS).map((k) => [k, saved.strategy?.[k] ?? defaults.strategy?.[k] ?? DEFAULT_VALUES[k] ?? (DEFAULT_ON.has(k) ? 1 : 0)])),
+      strategy: Object.fromEntries(Object.keys(STRATEGY_LIMITS).map((k) => [k, saved.strategy?.[k] ?? this.resetDefaults.strategy[k]])),
       pairs: saved.pairs ?? defaults.pairs,
       timeframe: saved.timeframe ?? defaults.timeframe,
       checkIntervalMinutes: saved.checkIntervalMinutes ?? defaults.checkIntervalMinutes,
       // De stop-loss bij Bitvavo (live) staat standaard aan.
       // De uitschieter-instellingen hebben eigen standaardwaarden (ook voor een oud settings.json zonder deze velden).
-      risk: Object.fromEntries(Object.keys(RISK_LIMITS).map((k) => [k, saved.risk?.[k] ?? defaults.risk?.[k] ?? PUMP_DEFAULTS[k] ?? (DEFAULT_ON.has(k) ? 1 : 0)])),
+      risk: Object.fromEntries(Object.keys(RISK_LIMITS).map((k) => [k, saved.risk?.[k] ?? this.resetDefaults.risk[k]])),
       notify: {
         discordUserId: saved.notify?.discordUserId ?? NOTIFY_DEFAULTS.discordUserId,
         events: { ...NOTIFY_DEFAULTS.events, ...saved.notify?.events },
@@ -206,6 +213,28 @@ export class Settings {
     }
     // Welke coins: alleen opslaan als de gebruiker het ooit koos (oud settings.json: "Eigen lijst", ongewijzigd).
     if (saved.coins && typeof saved.coins === 'object') this.data.coins = normalCoins(saved.coins);
+  }
+
+  // Alleen gebruikersvoorkeuren; verbindingsgegevens, live-akkoorden en meldingshistorie blijven intact.
+  resetTradingDefaults({ keepAgent = false } = {}) {
+    if (this.mode !== 'paper') throw new Error('Instellingen herstellen kan alleen in paper-modus');
+    const before = this.data;
+    const defaults = structuredClone(this.resetDefaults);
+    const bitvavo = VENUES.bitvavo.fees;
+    if (defaults.risk.feePct === bitvavo.feePct && defaults.risk.makerFeePct === bitvavo.makerFeePct) {
+      Object.assign(defaults.risk, VENUES[this.exchange].fees);
+    }
+    const next = {
+      ...before, ...defaults,
+      strategy: { ...defaults.strategy, ...(keepAgent === true ? { agentMode: 1 } : {}) },
+      coins: normalCoins(),
+      notify: { ...structuredClone(NOTIFY_DEFAULTS), discordUserId: before.notify.discordUserId },
+      follow: { enabled: false, since: null },
+    };
+    delete next.venuePairs;
+    // Eén atomaire opslag; bij een schrijffout ook de oude instellingen in het geheugen behouden.
+    this.data = next;
+    try { this.#save(); } catch (err) { this.data = before; throw err; }
   }
 
   // ---------- Welke coins: eigen lijst of alle coins met genoeg volume (zie universe.js) ----------

@@ -961,6 +961,16 @@
           <div class="help">Wist alle paper-trades en -posities en begint met dit saldo. Live wordt niet aangeraakt. <span class="msg" id="paper-msg"></span></div>
         </div>
       </div>
+      <div class="panel gap" id="settings-reset">
+        <div class="panel-h"><h2>Standaardinstellingen herstellen</h2></div>
+        <div class="panel-b">
+          <p class="help">Herstelt strategie, risico, coins, planning en meldingsvoorkeuren naar de standaardwaarden van de server. API-koppelingen, recepten, saldo, trades en leerhistorie blijven behouden.</p>
+          <div class="row-actions" style="margin-top:12px">
+            <button class="btn" type="button" id="settings-reset-btn">Instellingen herstellen</button>
+            <span class="help" id="settings-reset-hint"></span>
+          </div>
+        </div>
+      </div>
       <div class="panel gap" id="schedule">
         <div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Planning</h2></div>
         <form class="panel-b" id="sched-form">
@@ -2157,6 +2167,9 @@ function renderSettings() {
   $('st-pass-wrap').hidden = !live;
   $('st-nobuyer').hidden = !noBuyer(s);
   $('paper-reset').hidden = live;
+  const hasPositions = (s.positions?.length ?? 0) > 0;
+  $('settings-reset-btn').disabled = live || hasPositions;
+  $('settings-reset-hint').textContent = live ? 'Alleen beschikbaar in paper-modus.' : hasPositions ? 'Wacht tot alle posities gesloten zijn.' : '';
   renderVenue(s);
   renderFollow();
   renderNotify();
@@ -4380,6 +4393,25 @@ $('strat-form').onsubmit = async (e) => {
     $('strat-msg').className = 'msg ok'; $('strat-msg').textContent = 'Opgeslagen. Geldt vanaf de volgende check.';
     document.activeElement?.blur(); await load();
   } catch (err) { $('strat-msg').className = 'msg err'; $('strat-msg').textContent = err.message; }
+};
+
+// ---------- Standaardinstellingen herstellen ----------
+$('settings-reset-btn').onclick = async () => {
+  const done = await ask({
+    title: 'Standaardinstellingen herstellen',
+    sub: 'Je huidige handelsinstellingen worden vervangen door de standaardwaarden van de server.',
+    body: '<p>API-sleutels, AI-provider, trainerkoppeling, recepten, saldo en handelshistorie blijven behouden. De reset is alleen mogelijk in paper zonder open posities.</p>'
+      + '<label style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="settings-reset-keep-agent" style="width:auto" checked> AI-trader aan laten voor paper-test</label>'
+      + '<p class="help">Zonder dit vinkje geldt ook voor de AI-trader de standaardinstelling van de server (normaal uit).</p>',
+    confirmText: 'Instellingen herstellen', danger: true,
+    action: () => api('api/settings/reset', { confirm: true, keepAgent: $('settings-reset-keep-agent').checked }),
+  });
+  if (!done) return;
+  riskDirty = stratDirty = schedDirty = coinsDirty = coinModeDirty = notifyDirty = false;
+  lastPairsKey = null;
+  document.activeElement?.blur();
+  toast('Standaardinstellingen hersteld. Je saldo en historie zijn behouden.');
+  await load();
 };
 
 // ---------- Paper opnieuw beginnen ----------

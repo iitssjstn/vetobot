@@ -1764,3 +1764,29 @@ test('live: losse storing bij saldo ophalen geeft geen melding, aanhoudend wel (
   assert.equal(sent.filter((x) => x.title === 'Saldo ophalen bij Bitvavo werkt weer').length, 1);
   assert.equal(bot.balanceFail, null);
 });
+
+test('instellingen herstellen raakt paper- en live-handelsdata niet en vereist paper zonder posities', async () => {
+  const { bot, ex, settings, stores } = setup({});
+  await bot.setRisk({ stakeEur: 10 });
+  await bot.setStrategy({ agentMode: 1, agentThrAdjust: -0.5 });
+  await openPaperPosition(bot, ex);
+  await assert.rejects(bot.resetSettings(), /open posities/);
+  assert.equal(settings.risk.stakeEur, 10);
+  delete stores.paper.state.positions['BTC/EUR'];
+  stores.paper.state.trades.push({ pair: 'BTC/EUR', netEur: -1 });
+  stores.paper.save();
+  const before = structuredClone(stores.paper.state);
+  const liveBefore = structuredClone(stores.live.state);
+  let scheduled = 0;
+  bot.onScheduleChange = () => { scheduled++; };
+  await bot.resetSettings({ keepAgent: true });
+  assert.equal(settings.risk.stakeEur, 25);
+  assert.equal(settings.strategy.agentThrAdjust, 0);
+  assert.equal(settings.strategy.agentMode, 1);
+  // De auditmelding mag wijzigen, geld, trades en signaalhistorie niet.
+  for (const k of ['balanceEur', 'trades', 'positions', 'seenSignals']) assert.deepEqual(stores.paper.state[k], before[k]);
+  assert.deepEqual(stores.live.state, liveBefore);
+  assert.equal(scheduled, 1);
+  settings.setMode('live');
+  await assert.rejects(bot.resetSettings(), /paper-modus/);
+});

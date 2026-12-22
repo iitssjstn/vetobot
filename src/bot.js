@@ -974,6 +974,22 @@ export class Bot {
     });
   }
 
+  // Herstel de voorkeuren zonder orders te plaatsen, posities te sluiten of leerdata te wissen.
+  resetSettings(options) {
+    return this.#exclusive(async () => {
+      if (this.mode !== 'paper') throw new Error('Instellingen herstellen kan alleen in paper-modus');
+      if (Object.values(this.stores).some((st) => Object.keys(st?.state?.positions ?? {}).length)) {
+        throw new Error('Wacht tot alle open posities gesloten zijn voordat je de instellingen herstelt');
+      }
+      this.settings.resetTradingDefaults(options);
+      this.autoCoins = null;
+      this.coinServed = {};
+      for (const p of Object.keys(this.pairStatus)) if (!this.pairs.includes(p)) delete this.pairStatus[p];
+      this.onScheduleChange?.();
+      this.#event('info', null, 'Paper-instellingen hersteld naar standaardwaarden');
+    });
+  }
+
   // Begint het paper-account opnieuw met een nieuw startsaldo.
   resetPaper(startBalanceEur) {
     return this.#exclusive(async () => {
