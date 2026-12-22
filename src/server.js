@@ -569,6 +569,12 @@ export function createApp({ users, manager, log = console }) {
     return { ok: true, strategy: bot.strategy };
   }));
 
+  app.post('/api/settings/reset', wrap(async (req, { bot }) => {
+    if (req.body?.confirm !== true) throw new Error('Bevestig het herstel van de instellingen');
+    await bot.resetSettings({ scope: req.body?.scope, keepAgent: req.body?.keepAgent === true });
+    return { ok: true };
+  }));
+
   // Geen wachtwoord nodig: het is nepgeld. Het dashboard vraagt wel om bevestiging.
   app.post('/api/paper/reset', wrap(async (req, { bot }) => {
     await bot.resetPaper(req.body?.startBalanceEur);
