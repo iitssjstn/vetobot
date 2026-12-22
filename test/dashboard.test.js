@@ -80,3 +80,35 @@ test('Amsterdamse tijd, resterende duur, neutrale tussenstand en afgewezen model
   assert.match(box.innerHTML,/&lt;fout&gt;/);
   assert.doesNotMatch(box.innerHTML,/Tussenstand/);
 });
+
+test('dashboard toont ontbrekende of onbruikbare geselecteerde recepten, ook als het model ontbreekt', () => {
+  const el = {};
+  const code = source.slice(source.indexOf('const noBuyer ='), source.indexOf('function renderStatus()'));
+  const api = vm.runInNewContext(code + ';({renderDashAlerts})', { $: () => el, me: {role:'admin'}, icon: () => '', esc: String });
+  const base = { mode:'live', strategy:{agentMode:1}, agentLiveSelected:0 };
+  api.renderDashAlerts({...base, agent:null});
+  assert.match(el.innerHTML,/Geen live-recepten geselecteerd/);
+  assert.match(el.innerHTML,/data-goto="learning" data-anchor="ag-live"/);
+  api.renderDashAlerts({...base, agent:{recipes:[{approved:false,risky:null,allowed:false}]}});
+  assert.match(el.innerHTML,/Geen live-recepten geselecteerd/);
+  api.renderDashAlerts({...base, agentLiveSelected:1, agent:null});
+  assert.match(el.innerHTML,/Geen geselecteerd recept kan live handelen/);
+  api.renderDashAlerts({...base, agentLiveSelected:1, agent:{recipes:[{approved:true,allowed:false}]}});
+  assert.match(el.innerHTML,/Geen geselecteerd recept kan live handelen/);
+  api.renderDashAlerts({...base,agentLiveSelected:1,agent:{cacheUnverified:true,recipes:[{approved:true,allowed:false,cacheUnverified:true}]}});
+  assert.match(el.innerHTML,/Recepten geladen, wachten op de leerserver/);
+  api.renderDashAlerts({...base, agentLiveSelected:1, agent:{recipes:[{approved:true,allowed:true}]}});
+  assert.equal(el.innerHTML,'');
+  api.renderDashAlerts({...base, agentLiveSelected:1, agent:{recipes:[{risky:{},allowed:true}]}});
+  assert.equal(el.innerHTML,'');
+  api.renderDashAlerts({...base, mode:'paper',agent:{recipes:[{allowed:true}]}});
+  assert.equal(el.innerHTML,'');
+  api.renderDashAlerts({...base,mode:'paper',agent:null});
+  assert.match(el.innerHTML,/Geen AI-recept beschikbaar voor paper/);
+  api.renderDashAlerts({...base, follow:{enabled:true},agent:null});
+  assert.equal(el.innerHTML,'');
+  api.renderDashAlerts({...base, strategy:{agentMode:0,mlBandit:1},agent:null});
+  assert.equal(el.innerHTML,'');
+  api.renderDashAlerts({...base, agentLiveSelected:1, agent:{recipes:[],missingLive:[{recipe:'X'}]}});
+  assert.match(el.innerHTML,/1 live recept\(en\) niet bij de bot/);
+});

@@ -363,3 +363,64 @@ test('afsluiten: wacht op een lopende order, koopt niets nieuws meer, en stopt d
   assert.ok(Date.now() - t1 < 1500, 'niet eindeloos wachten');
   assert.equal(m2.contexts.size, 0);
 });
+
+test('herstart laadt AI-recepten en live-selectie uit opslag, zonder live-aankopen vóór bevestiging', async () => {
+  const { dir, config, users, admin, manager, market } = setup();
+  const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/agent-parity.json', import.meta.url), 'utf8'));
+  const part = (key, ready) => ({...fx.agent, recipeKey:key, stage:ready?'bewezen':'getest', liveCheck:{allMet:ready, checks:[]}});
+  const payload = (extras) => ({...part('A',true), regimes:{}, extras});
+  const res = (data) => ({status:200,ok:true,headers:new Map([['etag','"test"']]),json:async()=>data});
+  const a = manager.ensure(admin);
+  a.secrets.update({trainerUrl:'http://trainer.invalid', trainerToken:'test-token'});
+  a.settings.setAgentLive('A',true);
+  a.settings.setAgentLiveRisky('B',20);
+  a.settings.setMode('live');
+  const riskAt = a.settings.agentLive.risky.B.at;
+  manager.fetchImpl = async () => res(payload([part('B',false)]));
+  await manager.refreshAgent();
+  assert.ok(fs.existsSync(path.join(dir,'ai-agent-cache.json')));
+  manager.stopAll();
+
+  const restarted = new BotManager({config,users,log:quiet,shared:market.shared,makePrivateExchange:()=>({})});
+  try {
+    const b = restarted.ensure(admin);
+    const cached = b.bot.getAgent();
+    assert.equal(cached.recipeKey,'A');
+    assert.equal(cached.cacheUnverified,true);
+    assert.deepEqual(cached.extras.map(p=>p.recipeKey),['B']);
+    assert.equal(b.settings.agentLive.risky.B.at,riskAt);
+    assert.deepEqual(b.settings.agentLive.approved,['A']);
+    assert.equal(b.bot.agentAllowed(cached),false);
+    assert.equal(b.bot.agentAllowed(cached.extras[0]),false);
+    assert.equal(b.bot.agentLiveReady(cached),false);
+    assert.equal(b.bot.agentRiskyStage(cached.extras[0]),false);
+    restarted.fetchImpl = async () => { throw Error('offline'); };
+    await restarted.refreshAgent();
+    assert.equal(b.bot.getAgent().cacheUnverified,true);
+    assert.deepEqual(b.settings.agentLive.approved,['A']);
+
+    // Hoofdrecept bevestigd, maar een ontbrekend extra recept mag niet op de oude cacheaankopen.
+    restarted.fetchImpl = async (url, opts) => {
+      assert.equal(new URL(url).searchParams.get('keep'),'A,B');
+      assert.equal(opts.headers['If-None-Match'],undefined);
+      return res(payload([]));
+    };
+    await restarted.refreshAgent();
+    let current = b.bot.getAgent();
+    assert.equal(current.cacheUnverified,false);
+    assert.equal(b.bot.agentAllowed(current),true);
+    assert.equal(current.extras[0].stale,true);
+    assert.equal(b.bot.agentAllowed(current.extras[0]),false);
+
+    restarted.fetchImpl = async () => res(payload([part('B',false)]));
+    await restarted.refreshAgent();
+    current = b.bot.getAgent();
+    assert.equal(b.bot.agentAllowed(current.extras[0]),true);
+    assert.equal(b.settings.agentLive.risky.B.at,riskAt);
+  } finally { restarted.stopAll(); }
+  // Beschadigde cache mag de server niet laten crashen of een onbruikbaar model opleveren.
+  fs.writeFileSync(path.join(dir,'ai-agent-cache.json'),'{broken');
+  const broken = new BotManager({config,users,log:quiet,shared:market.shared,makePrivateExchange:()=>({})});
+  try { assert.equal(broken.ml.agent ?? null,null); }
+  finally { broken.stopAll(); }
+});

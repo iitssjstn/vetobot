@@ -44,6 +44,7 @@ export class BotManager {
     // Eigen voorspelmodel van de trainer (gedeeld door alle bots, ingesteld door de admin).
     this.ml = { model: null, etag: null, fetchedAt: null, error: null };
     this.#loadCachedModel();
+    this.#loadCachedAgent();
   }
 
   // ---------- Eigen model (trainer op de VPS) ----------
@@ -116,6 +117,48 @@ export class BotManager {
     }
   }
 
+  #agentFile() {
+    return path.join(this.root, 'ai-agent-cache.json');
+  }
+
+  #agentPacket(data, fromCache = false) {
+    if (validateAgent(data)) return null;
+    const mark = (p) => ({ ...p, cacheUnverified: fromCache });
+    const main = mark(data);
+    delete main.extrasAll; // alleen de gevalideerde extra's gebruiken
+    main.regimes = Object.fromEntries(Object.entries(data.regimes ?? {}).map(([reg, p]) =>
+      [reg, p?.agent && validateAgent(p.agent)
+        ? { ...p, key: main.recipeKey ?? null, why: 'weinig bewijs', agent: undefined }
+        : p?.agent ? { ...p, agent: mark(p.agent) } : p]));
+    main.extras = (Array.isArray(data.extras) ? data.extras : [])
+      .filter((p) => p?.recipeKey && !validateAgent(p)).map(mark);
+    return main;
+  }
+
+  #loadCachedAgent() {
+    try {
+      const cached = JSON.parse(fs.readFileSync(this.#agentFile(), 'utf8'));
+      const main = cached.version === 1 ? this.#agentPacket(cached.agent, true) : null;
+      if (!main) return;
+      this.ml.agent = main;
+      // Ook na een herstart het laatst bekende geselecteerde recept kunnen tonen en verkopen.
+      // Nooit een ETag overnemen: nieuwe live-aankopen vereisen een verse bevestiging.
+      this.ml.liveParts = new Map([main, ...Object.values(main.regimes).map((p) => p?.agent), ...main.extras]
+        .filter((p) => p?.recipeKey).map((p) => [p.recipeKey, p]));
+    } catch { /* Geen bruikbare cache: wacht op de leerserver. */ }
+  }
+
+  #saveCachedAgent(agent) {
+    const file = this.#agentFile(), tmp = file + '.tmp';
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, agent }));
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      this.log.warn(`AI-trader cache opslaan mislukt: ${err.message}`);
+      try { fs.rmSync(tmp, { force: true }); } catch { /* oude cache blijft heel */ }
+    }
+  }
+
   // Adres en code van de trainer, uit de versleutelde keys van de admin.
   trainerAccess() {
     const admin = this.users.admin;
@@ -167,6 +210,22 @@ export class BotManager {
 
   // De AI-trader van de trainer (elke 5 minuten, met ETag).
   async refreshAgent() {
+    if (this.agentRefresh) {
+      this.agentRefreshAgain = true;
+      return this.agentRefresh;
+    }
+    const run = async () => {
+      do {
+        this.agentRefreshAgain = false;
+        await this.#refreshAgentOnce();
+      } while (this.agentRefreshAgain);
+    };
+    this.agentRefresh = run();
+    try { await this.agentRefresh; }
+    finally { this.agentRefresh = null; }
+  }
+
+  async #refreshAgentOnce() {
     if (!this.trainerAccess()) return;
     // De recepten die iemand live heeft gezet (toegestaan of op eigen risico) altijd meevragen, zodat
     // ze niet wegvallen als het plan per marktfase of de top van de leerserver verandert.
@@ -178,28 +237,24 @@ export class BotManager {
     if (q !== this.ml.agentKeep) this.ml.agentEtag = null; // andere vraag: niet op de oude ETag vertrouwen
     this.ml.agentKeep = q;
     const r = await this.trainerRequest(`/agent.json${q}`, { etag: this.ml.agentEtag }).catch(() => null);
-    if (r && !r.notModified && r.data && !validateAgent(r.data)) {
-      // Recepten per marktfase (Strategy Agent): een onbruikbaar recept valt terug op het hoofdrecept.
-      for (const [reg, p] of Object.entries(r.data.regimes ?? {})) {
-        if (p?.agent && validateAgent(p.agent)) r.data.regimes[reg] = { ...p, key: r.data.recipeKey ?? null, why: 'weinig bewijs', agent: undefined };
-      }
-      // Extra recepten (om live te zetten): een onbruikbaar recept laten we weg.
-      r.data.extras = (r.data.extras ?? []).filter((p) => p?.recipeKey && !validateAgent(p));
+    const data = r && !r.notModified ? this.#agentPacket(r.data) : null;
+    if (data) {
       // Een live gezet recept mag nooit uit beeld verdwijnen (dan kun je het ook niet intrekken, en
       // verkoopt de bot zijn posities met het hoofdrecept). Laatst bekende versie onthouden en gebruiken
       // als de leerserver hem even niet meestuurt.
       this.ml.liveParts ??= new Map();
-      const present = new Map([r.data, ...Object.values(r.data.regimes ?? {}).map((p) => p?.agent), ...r.data.extras]
+      const present = new Map([data, ...Object.values(data.regimes ?? {}).map((p) => p?.agent), ...data.extras]
         .filter((p) => p?.recipeKey).map((p) => [p.recipeKey, p]));
       for (const k of keep) {
         if (present.has(k)) this.ml.liveParts.set(k, present.get(k));
-        else if (this.ml.liveParts.has(k)) r.data.extras.push({ ...this.ml.liveParts.get(k), extra: true, stale: true });
+        else if (this.ml.liveParts.has(k)) data.extras.push({ ...this.ml.liveParts.get(k), extra: true, stale: true });
       }
       for (const k of [...this.ml.liveParts.keys()]) if (!keep.includes(k)) this.ml.liveParts.delete(k);
       const before = this.ml.agent;
-      this.ml.agent = r.data;
+      this.ml.agent = data;
       this.ml.agentEtag = r.etag;
-      if (before?.meta?.trainedAt !== r.data.meta?.trainedAt) this.log.info(`AI-trader bijgewerkt: ${r.data.timeframe}, ${r.data.stage}`);
+      this.#saveCachedAgent(data);
+      if (before?.meta?.trainedAt !== data.meta?.trainedAt) this.log.info(`AI-trader bijgewerkt: ${data.timeframe}, ${data.stage}`);
     }
   }
 
@@ -830,12 +885,16 @@ export class BotManager {
     clearInterval(this.modelTimer);
     clearInterval(this.microTimer);
     clearInterval(this.armsTimer);
+    clearInterval(this.agentRetryTimer);
     this.refreshModel();
     this.modelTimer = setInterval(() => { this.refreshModel(); this.flushFeedback(); }, 30 * 60 * 1000);
     // Orderboek-kenmerken van de trainer, elke minuut, maar alleen als het model ze gebruikt.
     this.microTimer = setInterval(() => this.refreshMicro(), 60 * 1000);
     this.armsTimer = setInterval(() => { this.refreshArms().catch(() => {}); this.refreshAgent().catch(() => {}); }, 5 * 60 * 1000);
     this.refreshAgent().catch(() => {});
+    this.agentRetryTimer = setInterval(() => {
+      if (!this.ml.agent || this.ml.agent.cacheUnverified) this.refreshAgent().catch(() => {});
+    }, 30 * 1000);
     this.flushFeedback();
   }
 
@@ -912,6 +971,7 @@ export class BotManager {
     clearInterval(this.modelTimer);
     clearInterval(this.microTimer);
     clearInterval(this.armsTimer);
+    clearInterval(this.agentRetryTimer);
     for (const id of [...this.contexts.keys()]) this.stop(id);
   }
 

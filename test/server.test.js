@@ -344,3 +344,25 @@ test('healthz: 200 als het goed gaat, 503 als een handelsronde hangt; /api/state
     close();
   }
 });
+
+test('dashboard krijgt het aantal live geselecteerde recepten ook zonder model, en toestemming per actief recept', async () => {
+  const { users, manager, client, close } = await setup();
+  try {
+    const admin = client();
+    await admin.post('/api/auth/setup', {username:'admin',password:PW,code:users.setupCode});
+    const bot = manager.get(users.list()[0].id).bot;
+    bot.getAgent = () => null;
+    assert.equal((await admin.get('/api/state')).body.agentLiveSelected, 0);
+    bot.settings.setAgentLive('A', true);
+    assert.equal((await admin.get('/api/state')).body.agentLiveSelected, 1);
+    assert.equal((await admin.get('/api/state')).body.agent, null);
+    bot.settings.data.mode = 'live';
+    bot.getAgent = () => ({ recipeKey:'A',stage:'getest',liveCheck:{allMet:false,checks:[]} });
+    let r = await admin.get('/api/state');
+    assert.equal(r.body.agent.recipes[0].approved, true);
+    assert.equal(r.body.agent.recipes[0].allowed, false);
+    bot.getAgent = () => ({ recipeKey:'A',stage:'bewezen',liveCheck:{allMet:true,checks:[]} });
+    r = await admin.get('/api/state');
+    assert.equal(r.body.agent.recipes[0].allowed, true);
+  } finally { close(); }
+});
