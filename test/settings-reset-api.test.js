@@ -66,6 +66,22 @@ test('herstel-API vereist bevestiging en bewaart API-sleutels en AI-configuratie
     settings.setRisk({ stakeEur: 10 });
     assert.equal((await admin.post('/api/settings/reset', { confirm: false })).status, 400);
     assert.equal(settings.risk.stakeEur, 10);
+    settings.setStrategy({ agentMode: 0, agentThrAdjust: -0.5 });
+    const before = structuredClone(settings.data);
+    assert.equal((await admin.post('/api/settings/reset', { confirm: true, scope: 'unknown' })).status, 400);
+    assert.deepEqual(settings.data, before);
+    const { bot } = manager.get(users.list()[0].id);
+    let scheduled = 0;
+    bot.onScheduleChange = () => { scheduled++; };
+    assert.equal((await admin.post('/api/settings/reset', { confirm: true, scope: 'risk', keepAgent: true })).status, 200);
+    assert.equal(settings.risk.stakeEur, 25);
+    for (const k of Object.keys(before).filter(k => k !== 'risk')) assert.deepEqual(settings.data[k], before[k], k);
+    assert.equal(scheduled, 0);
+    settings.setSchedule({ timeframe: '15m', checkIntervalMinutes: 2 });
+    assert.equal((await admin.post('/api/settings/reset', { confirm: true, scope: 'schedule' })).status, 200);
+    assert.equal(settings.timeframe, '1h');
+    assert.equal(scheduled, 1);
+    // De volledige reset blijft ook werken zonder scope (oude clients).
     assert.equal((await admin.post('/api/settings/reset', { confirm: true, keepAgent: true })).status, 200);
     assert.equal(settings.risk.stakeEur, 25);
     assert.equal(settings.strategy.agentMode, 1);

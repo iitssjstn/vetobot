@@ -966,7 +966,7 @@
         <div class="panel-b">
           <p class="help">Herstelt strategie, risico, coins, planning en meldingsvoorkeuren naar de standaardwaarden van de server. API-koppelingen, recepten, saldo, trades en leerhistorie blijven behouden.</p>
           <div class="row-actions" style="margin-top:12px">
-            <button class="btn" type="button" id="settings-reset-btn">Instellingen herstellen</button>
+            <button class="btn" type="button" id="settings-reset-btn" data-reset-scope="all">Alles herstellen</button>
             <span class="help" id="settings-reset-hint"></span>
           </div>
         </div>
@@ -985,7 +985,7 @@
               </select></div>
           </div>
           <div class="help" id="sch-help"></div>
-          <div class="row-actions"><button class="btn primary" type="submit">Opslaan</button><span class="msg" id="sch-msg"></span></div>
+          <div class="row-actions"><button class="btn primary" type="submit">Opslaan</button><button class="btn" type="button" data-reset-scope="schedule">Standaardwaarden herstellen</button><span class="msg" id="sch-msg"></span></div>
         </form>
       </div>
       <div class="panel gap" id="risk">
@@ -1023,7 +1023,7 @@
             <div id="r-pass-wrap"><label for="r-pass">Je wachtwoord (verplicht in live)</label><input id="r-pass" type="password" autocomplete="current-password"></div>
           </div>
           <div class="help" id="risk-help"></div>
-          <div class="row-actions"><button class="btn primary" type="submit">Opslaan</button><span class="msg" id="risk-msg"></span></div>
+          <div class="row-actions"><button class="btn primary" type="submit">Opslaan</button><button class="btn" type="button" data-reset-scope="risk">Standaardwaarden herstellen</button><span class="msg" id="risk-msg"></span></div>
         </form>
       </div>
       </div>
@@ -1055,7 +1055,7 @@
             <div data-noagent><label for="st-mlbandit">Kiezen tussen strategieën (oude methode)</label><select id="st-mlbandit"><option value="0">Uit</option><option value="1">Zelflerend (beloning)</option></select></div>
             <div id="st-pass-wrap"><label for="st-pass">Je wachtwoord (verplicht in live)</label><input id="st-pass" type="password" autocomplete="current-password"></div>
           </div>
-          <div class="row-actions"><button class="btn primary" type="submit">Opslaan</button><span class="msg" id="strat-msg"></span></div>
+          <div class="row-actions"><button class="btn primary" type="submit">Opslaan</button><button class="btn" type="button" data-reset-scope="strategy">Standaardwaarden herstellen</button><span class="msg" id="strat-msg"></span></div>
         </form>
       </div>
       <div class="panel gap" id="aipanel">
@@ -1120,6 +1120,7 @@
           <div class="row-actions">
             <button class="btn primary" id="coin-save" type="button">Coins opslaan</button>
             <button class="btn" id="coin-reset" type="button">Ongedaan maken</button>
+            <button class="btn" type="button" data-reset-scope="coins">Standaardwaarden herstellen</button>
             <span class="msg" id="coin-msg"></span>
           </div>
         </div>
@@ -1156,6 +1157,7 @@
             <div class="row-actions">
               <button class="btn primary" type="submit">Opslaan</button>
               <button class="btn" type="button" id="n-test">Testmelding sturen</button>
+              <button class="btn" type="button" data-reset-scope="notify">Standaardwaarden herstellen</button>
               <span class="msg" id="n-msg"></span>
             </div>
           </form>
@@ -2168,8 +2170,14 @@ function renderSettings() {
   $('st-nobuyer').hidden = !noBuyer(s);
   $('paper-reset').hidden = live;
   const hasPositions = (s.positions?.length ?? 0) > 0;
-  $('settings-reset-btn').disabled = live || hasPositions;
-  $('settings-reset-hint').textContent = live ? 'Alleen beschikbaar in paper-modus.' : hasPositions ? 'Wacht tot alle posities gesloten zijn.' : '';
+  const resetBlock = live ? 'Alleen beschikbaar in paper-modus.' : hasPositions ? 'Wacht tot alle posities gesloten zijn.' : '';
+  for (const btn of document.querySelectorAll('[data-reset-scope]')) {
+    const blocked = resetBlock || (s.follow?.active && ['strategy', 'coins', 'schedule'].includes(btn.dataset.resetScope)
+      ? 'Zet volgen eerst uit.' : '');
+    btn.disabled = Boolean(blocked);
+    btn.title = blocked;
+  }
+  $('settings-reset-hint').textContent = resetBlock;
   renderVenue(s);
   renderFollow();
   renderNotify();
@@ -4396,23 +4404,40 @@ $('strat-form').onsubmit = async (e) => {
 };
 
 // ---------- Standaardinstellingen herstellen ----------
-$('settings-reset-btn').onclick = async () => {
+const resetScopes = {
+  all: 'Alle handelsinstellingen', risk: 'Risico & inzet', strategy: 'Strategie', coins: 'Coins',
+  schedule: 'Planning', notify: 'Meldingsvoorkeuren',
+};
+for (const btn of document.querySelectorAll('[data-reset-scope]')) btn.onclick = () => resetSettings(btn.dataset.resetScope);
+
+async function resetSettings(scope) {
+  const resetsStrategy = scope === 'all' || scope === 'strategy';
+  const label = resetScopes[scope];
+  const extra = scope === 'all' ? '<p>Ook de volgmodus en coinlijsten van alle beurzen worden hersteld.</p>'
+    : scope === 'coins' ? '<p>De coinkeuze, volumedrempel en eigen coinlijsten van alle beurzen worden hersteld.</p>'
+    : scope === 'risk' && state.follow?.active ? '<p>Risicoregels die je van de leider overneemt, blijven van de leider komen.</p>' : '';
   const done = await ask({
-    title: 'Standaardinstellingen herstellen',
-    sub: 'Je huidige handelsinstellingen worden vervangen door de standaardwaarden van de server.',
+    title: label + ' herstellen',
+    sub: scope === 'all' ? 'Alle handelsinstellingen worden vervangen door de standaardwaarden van de server.'
+      : 'Alleen dit onderdeel wordt teruggezet naar de standaardwaarden van de server. Andere instellingen blijven behouden.',
     body: '<p>API-sleutels, AI-provider, trainerkoppeling, recepten, saldo en handelshistorie blijven behouden. De reset is alleen mogelijk in paper zonder open posities.</p>'
-      + '<label style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="settings-reset-keep-agent" style="width:auto" checked> AI-trader aan laten voor paper-test</label>'
-      + '<p class="help">Zonder dit vinkje geldt ook voor de AI-trader de standaardinstelling van de server (normaal uit).</p>',
-    confirmText: 'Instellingen herstellen', danger: true,
-    action: () => api('api/settings/reset', { confirm: true, keepAgent: $('settings-reset-keep-agent').checked }),
+      + extra
+      + (resetsStrategy ? '<label style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="settings-reset-keep-agent" style="width:auto" checked> AI-trader aan laten voor paper-test</label>'
+        + '<p class="help">Zonder dit vinkje geldt ook voor de AI-trader de standaardinstelling van de server (normaal uit).</p>' : ''),
+    confirmText: 'Standaardwaarden herstellen', danger: true,
+    action: () => api('api/settings/reset', { confirm: true, scope, keepAgent: resetsStrategy && $('settings-reset-keep-agent').checked }),
   });
   if (!done) return;
-  riskDirty = stratDirty = schedDirty = coinsDirty = coinModeDirty = notifyDirty = false;
-  lastPairsKey = null;
+  const includes = part => scope === 'all' || scope === part;
+  if (includes('risk')) riskDirty = false;
+  if (includes('strategy')) stratDirty = false;
+  if (includes('schedule')) schedDirty = false;
+  if (includes('coins')) { coinsDirty = coinModeDirty = false; lastPairsKey = null; }
+  if (includes('notify')) notifyDirty = false;
   document.activeElement?.blur();
-  toast('Standaardinstellingen hersteld. Je saldo en historie zijn behouden.');
+  toast(label + ' hersteld. Je saldo en historie zijn behouden.');
   await load();
-};
+}
 
 // ---------- Paper opnieuw beginnen ----------
 $('paper-start').oninput = () => { $('paper-start').dataset.touched = '1'; };

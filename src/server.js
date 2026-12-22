@@ -571,7 +571,7 @@ export function createApp({ users, manager, log = console }) {
 
   app.post('/api/settings/reset', wrap(async (req, { bot }) => {
     if (req.body?.confirm !== true) throw new Error('Bevestig het herstel van de instellingen');
-    await bot.resetSettings({ keepAgent: req.body?.keepAgent === true });
+    await bot.resetSettings({ scope: req.body?.scope, keepAgent: req.body?.keepAgent === true });
     return { ok: true };
   }));
 

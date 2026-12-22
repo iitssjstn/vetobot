@@ -216,22 +216,32 @@ export class Settings {
   }
 
   // Alleen gebruikersvoorkeuren; verbindingsgegevens, live-akkoorden en meldingshistorie blijven intact.
-  resetTradingDefaults({ keepAgent = false } = {}) {
+  resetTradingDefaults({ keepAgent = false, scope = 'all' } = {}) {
     if (this.mode !== 'paper') throw new Error('Instellingen herstellen kan alleen in paper-modus');
+    if (!['all', 'risk', 'strategy', 'coins', 'schedule', 'notify'].includes(scope)) {
+      throw new Error('Onbekend onderdeel om te herstellen');
+    }
     const before = this.data;
     const defaults = structuredClone(this.resetDefaults);
+    const includes = (part) => scope === 'all' || scope === part;
     const bitvavo = VENUES.bitvavo.fees;
     if (defaults.risk.feePct === bitvavo.feePct && defaults.risk.makerFeePct === bitvavo.makerFeePct) {
       Object.assign(defaults.risk, VENUES[this.exchange].fees);
     }
-    const next = {
-      ...before, ...defaults,
-      strategy: { ...defaults.strategy, ...(keepAgent === true ? { agentMode: 1 } : {}) },
-      coins: normalCoins(),
-      notify: { ...structuredClone(NOTIFY_DEFAULTS), discordUserId: before.notify.discordUserId },
-      follow: { enabled: false, since: null },
-    };
-    delete next.venuePairs;
+    const next = { ...before };
+    if (includes('risk')) next.risk = defaults.risk;
+    if (includes('strategy')) next.strategy = { ...defaults.strategy, ...(keepAgent === true ? { agentMode: 1 } : {}) };
+    if (includes('schedule')) {
+      next.timeframe = defaults.timeframe;
+      next.checkIntervalMinutes = defaults.checkIntervalMinutes;
+    }
+    if (includes('coins')) {
+      next.pairs = defaults.pairs;
+      next.coins = normalCoins();
+      delete next.venuePairs;
+    }
+    if (includes('notify')) next.notify = { ...structuredClone(NOTIFY_DEFAULTS), discordUserId: before.notify.discordUserId };
+    if (scope === 'all') next.follow = { enabled: false, since: null };
     // Eén atomaire opslag; bij een schrijffout ook de oude instellingen in het geheugen behouden.
     this.data = next;
     try { this.#save(); } catch (err) { this.data = before; throw err; }

@@ -975,18 +975,25 @@ export class Bot {
   }
 
   // Herstel de voorkeuren zonder orders te plaatsen, posities te sluiten of leerdata te wissen.
-  resetSettings(options) {
+  resetSettings({ scope = 'all', keepAgent = false } = {}) {
     return this.#exclusive(async () => {
       if (this.mode !== 'paper') throw new Error('Instellingen herstellen kan alleen in paper-modus');
       if (Object.values(this.stores).some((st) => Object.keys(st?.state?.positions ?? {}).length)) {
         throw new Error('Wacht tot alle open posities gesloten zijn voordat je de instellingen herstelt');
       }
-      this.settings.resetTradingDefaults(options);
-      this.autoCoins = null;
-      this.coinServed = {};
-      for (const p of Object.keys(this.pairStatus)) if (!this.pairs.includes(p)) delete this.pairStatus[p];
-      this.onScheduleChange?.();
-      this.#event('info', null, 'Paper-instellingen hersteld naar standaardwaarden');
+      if (this.following && ['strategy', 'coins', 'schedule'].includes(scope)) {
+        throw new Error('Zet volgen eerst uit om dit onderdeel te herstellen');
+      }
+      this.settings.resetTradingDefaults({ scope, keepAgent });
+      if (['all', 'coins'].includes(scope)) {
+        this.autoCoins = null;
+        for (const p of Object.keys(this.pairStatus)) if (!this.pairs.includes(p)) delete this.pairStatus[p];
+      }
+      if (['all', 'coins', 'schedule', 'strategy'].includes(scope)) this.coinServed = {};
+      if (['all', 'schedule'].includes(scope)) this.onScheduleChange?.();
+      const labels = { all: 'Paper-instellingen', risk: 'Risico-instellingen', strategy: 'Strategie-instellingen',
+        coins: 'Coin-instellingen', schedule: 'Planning', notify: 'Meldingsvoorkeuren' };
+      this.#event('info', null, `${labels[scope]} hersteld naar standaardwaarden`);
     });
   }
 

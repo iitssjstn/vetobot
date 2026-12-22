@@ -71,3 +71,39 @@ test('standaardinstellingen herstellen behoudt koppelingen, live-akkoorden en le
     assert.throws(() => b.resetTradingDefaults(), /paper-modus/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('reset per onderdeel wijzigt uitsluitend dat onderdeel en blijft na herstart behouden', () => {
+  const keysForScope = {
+    risk: ['risk'], strategy: ['strategy'], schedule: ['timeframe', 'checkIntervalMinutes'],
+    coins: ['pairs', 'coins', 'venuePairs'], notify: ['notify'],
+  };
+  for (const [scope, keys] of Object.entries(keysForScope)) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vetobot-scope-'));
+    try {
+      const a = new Settings(dir, defaults);
+      a.setStrategy({ agentMode: 1, agentThrAdjust: -1 });
+      a.setRisk({ stakeEur: 20 });
+      a.setSchedule({ timeframe: '15m', checkIntervalMinutes: 2 });
+      a.setPairs(['ETH/EUR'], new Set(['ETH/EUR']));
+      a.setCoins({ mode: 'all', minVolumeEur: 200000 });
+      a.setNotify({ summaryTime: '12:00', events: {} });
+      a.setFollow(true);
+      const before = structuredClone(a.data);
+      a.resetTradingDefaults({ scope });
+      const fresh = new Settings(dir, defaults);
+      const restarted = new Settings(dir, defaults);
+      for (const k of Object.keys(before)) {
+        if (keys.includes(k)) {
+          assert.deepEqual(restarted.data[k], k === 'coins' ? fresh.coins : fresh.data[k], scope + ': ' + k);
+        } else {
+          assert.deepEqual(restarted.data[k], before[k], scope + ': ' + k);
+        }
+      }
+      const after = structuredClone(restarted.data);
+      for (const bad of ['unknown', null, [], '__proto__']) {
+        assert.throws(() => restarted.resetTradingDefaults({ scope: bad }), /Onbekend onderdeel/);
+        assert.deepEqual(restarted.data, after);
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
