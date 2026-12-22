@@ -77,3 +77,14 @@ test('orderboek-kenmerken: via ctx.micro, anders leeg (model vult aan met de med
   assert.ok(predict(m, {}) < 0.3, 'ontbreekt: mediaan 0,5');
   assert.match(explain(m, { microBookImb: 0.7 })[0].label, /kopers in het orderboek/);
 });
+
+test('corrupte bomen en medianen worden geweigerd voordat de bot voorspelt', () => {
+  const valid = { ...fx.model, features: [FEATURES[0]], medians: [0],
+    trees: [{ f: [0, -2, -2], t: [0, -2, -2], l: [1, -1, -1], r: [2, -1, -1], v: [0, -1, 1] }] };
+  assert.equal(validateModel(valid), null);
+  for (const patch of [{ l: [0, -1, -1] }, { r: [9, -1, -1] }, { f: [2, -2, -2] },
+    { v: [0, NaN, 1] }, { t: [0] }, { l: [1, -1, -1], r: [1, -1, -1] }]) {
+    assert.match(validateModel({ ...valid, trees: [{ ...valid.trees[0], ...patch }] }), /modelboom/);
+  }
+  assert.match(validateModel({ ...valid, medians: [Infinity] }), /onvolledig/);
+});

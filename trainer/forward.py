@@ -2,6 +2,7 @@
 import math
 import numpy as np
 import agent
+from execution import fee_fraction, stop_fill
 from features import context, WARMUP, FEATURES
 from venue_eval import JsonReg
 
@@ -73,7 +74,7 @@ def replay(model, fetch, start, settings, *, preview_days=None):
                 if pair in opened or i < next_buy.get(pair, 0) or not m.valid[i-1] or not m.q[i-1] > threshold:
                     continue
                 stake = cash/(slots-len(opened))
-                fee = settings['costs'].get(pair, settings['default'])/200
+                fee = fee_fraction(settings['costs'].get(pair, settings['default']))
                 price = m.c[i][1]
                 opened[pair] = dict(stake=stake, units=stake*(1-fee)/price, fee=fee,
                                     price=price, top=price, since=i, exit=False, floor=price*(1-stop/100))
@@ -83,7 +84,7 @@ def replay(model, fetch, start, settings, *, preview_days=None):
             m = markets[pair]
             _, o, high, low, close, *_ = m.c[i]
             if low <= p['floor']:
-                sell(pair, min(o, p['floor']))
+                sell(pair, stop_fill(o, p['floor']))
                 continue
             if i == last and span == DAYS:
                 sell(pair, close)

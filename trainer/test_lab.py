@@ -63,7 +63,7 @@ class Lab(unittest.TestCase):
         self.assertEqual(lab.losses(rows)[0]['costOnly'],20)
 
     def test_prune_and_skip_before_fit(self):
-        candles = market(4500,10)
+        candles = market(4500,10,step=900000)
         cfg = dict(days=45,costPct=.5,efficient=True,firstTrial=True)
         args = (cfg,'15m',lambda *args:candles,['A/EUR'])
         with patch.object(agent,'learn_exit',return_value=(object(),[])), patch.object(agent,'learn_entry',return_value=(object(),[])), patch.object(agent,'backtest',return_value={0:dict(totalPct=-1,trades=50)}) as bt:

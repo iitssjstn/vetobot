@@ -920,7 +920,7 @@ def agent_extra(tf, recipe_key=None):
             closed_ts = None
         f = t['features']
         out.append(([float(f[k]) if isinstance(f.get(k), (int, float)) else float('nan') for k in agent_mod.FEATURES], float(t['pct']),
-                    t.get('entryTs'), closed_ts, 0.75 if t.get('virtual') else 3.0))
+                    t.get('entryTs'), closed_ts, 0.75 if t.get('virtual') else 1.5 if t.get('mode') == 'paper' else 3.0))
     return out
 
 
@@ -962,7 +962,7 @@ def add_agent_trades(items, venue=venues.DEFAULT):
     for t in items:
         try:
             clean.append({'timeframe': str(t['timeframe']), 'recipe': str(t.get('recipe') or ''), 'pct': float(t['pct']), 'version': str(t.get('version') or ''),
-                          'features': {k: float(v) for k, v in (t.get('features') or {}).items() if isinstance(v, (int, float))},
+                          'features': {k: float(v) for k, v in (t.get('features') or {}).items() if _num(v)},
                           'mode': str(t.get('mode') or ''), 'pair': str(t.get('pair') or ''), 'at': datetime.now().isoformat(timespec='seconds'),
                           'entryTs': _int_or_none(t.get('entryTs')), 'openedAt': str(t.get('openedAt') or ''), 'closedAt': str(t.get('closedAt') or ''),
                           'marketRegime': t.get('marketRegime') if t.get('marketRegime') in agent_search.REGIMES else None,
@@ -1120,12 +1120,19 @@ def retest_rule(cfg, trades=None):
             times.setdefault(t['recipe'], []).append(ts)
 
     def ok(entry, now):
-        if a.get('efficient') and entry and entry.get('retryAt', 0) > now:
+        if entry and entry.get('retryAt', 0) > now:
             return False
         last = agent_search.last_test_ts(entry)
         if not last:
             return True
         wait = max(hours * 3600, agent_mod.TF_MIN.get(entry['recipe'].get('timeframe'), 15) * 60)
+        if a.get('efficient'):
+            # De meest recente feedback komt pas veel later in het trainingsdeel. Een paar uur
+            # extra candles in bijna dezelfde eindtest levert geen wezenlijk nieuw bewijs op.
+            wait = max(wait, 24 * 3600)
+            if agent_search.status(entry) in ('afgevallen', 'te riskant'):
+                wait = max(wait, 72 * 3600)
+            return now - last >= wait
         if now - last >= wait:
             return True
         return sum(1 for ts in times.get(entry['key'], ()) if ts > last) >= need
@@ -1171,7 +1178,7 @@ def round_config(cfg):
     # Gebruik voor alle folds alleen kosten die vóór de vroegste validatie bekend waren.
     cutoff = time.time() - int(cfg['days'])*86400
     costs, _, cost_default = cost_table(cfg, mode='live', before=cutoff)
-    return {'costPct': cost_default, 'costs': costs, 'days': int(cfg['days']),
+    return {'costPct': max(cost_default, cfg['costPct']), 'costs': {k: max(v, cfg['costPct']) for k, v in costs.items()}, 'days': int(cfg['days']),
             'agent': {k: cfg['agent'].get(k) for k in ('safetyStopPct', 'maxOpen')}}
 
 
@@ -1181,7 +1188,7 @@ def experiment_config(cfg, data, recipe):
             'previousInput': (entry or {}).get('inputId')}
 
 
-HELPER_PROTOCOL = 1
+HELPER_PROTOCOL = 2
 helpers = {}            # naam -> wat de helper doet en deed (alleen in het geheugen)
 
 
@@ -1233,7 +1240,7 @@ def helper_result(body):
         report, agent = body.get('report'), body.get('agent')
         if not isinstance(report, dict):
             raise ValueError('geen rapport')
-        if agent is not None and (agent.get('kind') != 'agent' or agent.get('version') != 2 or not agent.get('entry') or not agent.get('exit')):
+        if agent is not None and (agent.get('kind') != 'agent' or agent.get('version') != 2 or not _valid_snapshot(agent)):
             raise ValueError('onbekend formaat voor de AI-trader')
     except (ValueError, TypeError, AttributeError) as e:
         with inflight_lock:
@@ -1383,7 +1390,7 @@ def promote_thresholds(cfg=None):
 
 STATUS_ORDER = {'betrouwbaar': 3, 'veelbelovend': 2, 'oefenen': 1, 'afgevallen': 0, 'te riskant': -1}
 METRIC_FIELDS = ('trades', 'avgPct', 'totalPct', 'winRate', 'maxDrawdownPct', 'worstPct', 'marketPct', 'edgePct', 'beatMarketRate',
-                 'netReturnPct', 'profitFactor', 'sharpe', 'stdPct', 'avgWinPct', 'avgLossPct', 'byRegime', 'byVolatility', 'portfolio')
+                 'netReturnPct', 'profitFactor', 'sharpe', 'stdPct', 'avgWinPct', 'avgLossPct', 'byRegime', 'byVolatility', 'portfolio', 'calibration')
 COMPARE_FIELDS = ('ratio', 'avg', 'edge', 'testAvg', 'testDrawdown', 'testProfitFactor', 'tested')
 
 
@@ -1415,7 +1422,7 @@ def version_metrics(model, entry):
         return metrics  # legacy snapshot zonder eigen rapport
     row = {'test': test, 'val': report.get('validation'), 'ok': report.get('ok'),
            'periods': report.get('periods'), 'folds': report.get('folds'),
-           'foldsPositive': report.get('foldsPositive')}
+           'foldsPositive': report.get('foldsPositive'), 'executionVersion': report.get('executionVersion')}
     exact = recipe_metrics({'rounds': [row]})
     for k in ('status', 'order', 'tested'):
         exact[k] = metrics[k]
@@ -1429,7 +1436,7 @@ def _test_spans(entry):
     zonder periodes: de testDays dagen tot het moment van de ronde (de eindtest is altijd de nieuwste
     data). Onbekend: (trades, None, None)."""
     out = []
-    for x in (entry or {}).get('rounds', []):
+    for x in agent_search.measurement_rounds(entry):
         t = x.get('test') or {}
         if not t.get('trades') or t.get('avgPct') is None:
             continue
@@ -1559,11 +1566,11 @@ def publish_agent(main, board, data, prev, report):
     aan). Met het plan per marktfase en de extra recepten. Geeft de gepubliceerde agent, of None."""
     st = agent_search.status(main)
     a = read_json(agent_file(main['key']), None)
-    if not isinstance(a, dict) or not a.get('entry') or not a.get('exit'):
+    if not _valid_snapshot(a):
         log(f"AI-trader: model van {main['key']} niet leesbaar; agent.json blijft zoals hij was")
         return None
     lv = data['live'].get(main['key']) or {}
-    a['liveCheck'] = live_check(main['key'], main, a.get('costPct'))
+    a['liveCheck'] = live_check(main['key'], main, a.get('costPct'), model=a)
     a['stage'] = agent_stage(main, a['liveCheck'])
     a['recipeKey'] = main['key']
     a['recipeStatus'] = st
@@ -1816,7 +1823,7 @@ def _finish_round(recipe, agent, report, by):
     cooling = _safe(lambda: active_cooldowns(reg), 'afkoelperiodes lezen', {}) or {}
     decision, reason, main, published_key = 'rejected', '', None, None
     try:
-        if active_ok and (act_m is None or (key == active_key and mine is None)):
+        if (agent is not None and mine is None) or (active_ok and act_m is None):
             raise ValueError('onvolledige modelvergelijking')
         if pinned is not None:
             decision, reason = 'kept', f'vastgezet op v{pinned}'
@@ -1840,6 +1847,10 @@ def _finish_round(recipe, agent, report, by):
                     # Het vorige model van dit recept blijft (ook in agents/, zodat alles bij elkaar past).
                     write_json(agent_file(key), old_file)
             if not active_ok:
+                # Een eerste model / noodvervanger mag oefenen in paper, maar een onleesbaar
+                # beoordelingsrapport mag nooit de reden zijn om blind te publiceren.
+                if agent is not None and mine is None:
+                    raise ValueError('onvolledige modelvergelijking')
                 # Veiligheid: het beste bruikbare recept, maar liefst niet een dat net door de proef zakte.
                 best = next((e for e in board if e['key'] not in cooling), best)
                 main, decision = best, 'promoted'
@@ -1874,12 +1885,14 @@ def _finish_round(recipe, agent, report, by):
                     if same_retrained:
                         reason += f' (nieuwe training van het actieve recept: {same_why})'
     except Exception as e:
-        # Beoordelen mislukt: veilig blijven. Is er een actief model, dan blijft dat; anders het beste.
+        # Beoordelen mislukt: nooit een kandidaat publiceren zonder geslaagde beoordeling.
         log(f'AI-trader: beoordelen voor publiceren mislukt: {e}')
         traceback.print_exc()
         main = None
-        if board and not active_ok and pinned is None:
-            main, decision, reason = board[0], 'promoted', f'beoordelen mislukt ({e}); geen actief model, dus het beste bruikbare recept'
+        if agent is not None and old_file is not None:
+            write_json(agent_file(key), old_file)
+        if not active_ok and pinned is None:
+            decision, reason = 'rejected', f'beoordelen mislukt ({e}); geen veilig actief model, geen promotie'
         else:
             decision, reason = 'kept', f'beoordelen mislukt ({e}); het actieve model blijft'
     snapshot = None
@@ -1889,21 +1902,20 @@ def _finish_round(recipe, agent, report, by):
             decision, reason = 'kept', 'het model kon niet gelezen worden; het actieve model blijft'
         else:
             published_key = main['key']
-    elif not board and prev and prev.get('stage') != 'geblokkeerd':
+    if snapshot is None and not active_ok and prev and prev.get('stage') != 'geblokkeerd':
         # Geen bruikbaar recept meer, en het recept waar de bot mee handelde is te riskant geworden:
         # de bot mag er niet meer mee handelen.
         old = data['recipes'].get(prev.get('key'))
         a = read_json('agent.json', None)
-        if a and old and not agent_search.usable(old):
+        if a and (not old or not agent_search.usable(old) or not os.path.exists(path(agent_file(prev['key'])))):
             a['stage'] = 'geblokkeerd'
             a['recipeStatus'] = 'te riskant'
             write_json('agent.json', a)
             data['published'] = {**prev, 'stage': 'geblokkeerd', 'status': 'te riskant', 'at': report['at']}
-            reason += '; het actieve recept is te riskant: de bot handelt er niet meer mee'
+            reason += '; het actieve recept is verdwenen of te riskant: de bot handelt er niet meer mee'
             _safe(lambda: reg.set_pinned(None), 'losmaken')
-            think(f"Mijn recept {agent_mod.recipe_text(old['recipe'])} zakte in een test meer dan {agent_search.DANGER_DRAWDOWN}% terug. "
-                  'Dat is te riskant: de bot handelt er niet meer mee, ook niet in paper, tot ik een veiliger recept vind.', kind='warn')
-    if main is None and board:
+            think('Het actieve recept is verdwenen of te riskant: de bot handelt er niet meer mee, ook niet in paper, tot ik een veiliger recept vind.', kind='warn')
+    if main is None and board and not reason.startswith('beoordelen mislukt'):
         # Geen nieuw model: het actieve model blijft byte-gelijk, maar de lijst extra recepten (om live
         # te zetten) wel bijwerken, anders zie je nieuwe goede recepten pas na een promotie.
         def refresh_extras():
@@ -1960,7 +1972,7 @@ def session_record(recipe, agent, report, by, cfg, entry, mine, act_m, active_ve
         'dataset': {'pairs': report.get('pairs'), 'coins': report.get('coins'), 'days': int(cfg.get('days') or 0),
                     'periods': per or None, 'testPeriod': per.get('eindtest'), 'testDays': report.get('testDays')},
         'features': feats + [f for f in exit_feats if f not in feats],
-        'settings': {**rec, 'threshold': report.get('threshold'), 'maxHoldCandles': report.get('maxHold')},
+        'settings': {**rec, 'threshold': report.get('threshold'), 'maxHoldCandles': report.get('maxHold'), 'executionVersion': report.get('executionVersion')},
         'metrics': {'ok': bool(report.get('ok')), 'reason': report.get('reason'), 'status': agent_search.status(entry) if entry else None,
                     'test': _part_metrics(report.get('test')), 'validation': _part_metrics(report.get('validation')),
                     'score': {k: v for k, v in (mine or {}).items() if k != 'order'}},
@@ -2104,7 +2116,24 @@ def _risky_snapshot(snap, entry):
 
 
 def _valid_snapshot(snap):
-    return isinstance(snap, dict) and bool(snap.get('entry')) and bool(snap.get('exit'))
+    if not isinstance(snap, dict) or not isinstance(snap.get('entry'), dict) or not isinstance(snap.get('exit'), dict):
+        return False
+    if not snap['entry'] or not snap['exit']:
+        return False
+    # Controleer echte geëxporteerde modellen al vóór publiceren/terugzetten. Oudere
+    # metadata zonder protocol blijft leesbaar; de bot controleert zijn eigen modelformaat.
+    rep = (snap.get('meta') or {}).get('report') or {}
+    if rep.get('executionVersion') or any(snap[k].get('kind') == 'gbdt-reg' for k in ('entry', 'exit')):
+        from venue_eval import JsonReg
+        try:
+            for k, features in (('entry', agent_mod.FEATURES), ('exit', agent_mod.FEATURES + agent_mod.POS_FEATURES)):
+                m = snap[k]
+                if m.get('kind') != 'gbdt-reg' or m.get('features') != features or not m.get('trees'):
+                    return False
+                JsonReg(m)
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError):
+            return False
+    return True
 
 
 def _restore_version(reg, v, rec, snap, data, pin, by, reason, extra=None, notice=None):
@@ -2761,6 +2790,15 @@ def cleanup_files(now=None):
                     removed += 1
             except OSError:
                 pass
+    with publish_lock:
+        removed += _cleanup_model_files(now)
+    if removed:
+        log(f'Opgeruimd: {removed} oude bestanden')
+    return removed
+
+
+def _cleanup_model_files(now):
+    removed = 0
     data = load_agents()
     keep = {k.replace('|', '_') + '.json' for k in data['recipes']}
     if data.get('published'):
@@ -2786,8 +2824,6 @@ def cleanup_files(now=None):
             changed = True
     if changed:
         write_json('agents.json', data)
-    if removed:
-        log(f'Opgeruimd: {removed} oude bestanden')
     return removed
 
 
@@ -2884,6 +2920,8 @@ def agent_info():
             'paperTest': {'since': data.get('since'), 'weeks': livecheck.weeks(paper_rows(), data.get('since'))},
             # Klopt zijn verwachting? Per groep verwachtingen wat er echt van terechtkwam.
             'calibration': livecheck.calibration(load_agent_trades()),
+            'historicalCalibration': ((((pub or {}).get('meta') or {}).get('report') or {}).get('test') or {}).get('calibration'),
+            'executionVersion': (((pub or {}).get('meta') or {}).get('report') or {}).get('executionVersion'),
             # Vindt de leerserver steeds betere recepten? Per dag de beste score op de validatie.
             'roundTrend': round_trend(data.get('recipes', {})),
             'costs': (lambda c: {'perCoin': c[1], 'default': round(c[2], 4), 'configured': cfg['costPct']})(cost_table(cfg)),

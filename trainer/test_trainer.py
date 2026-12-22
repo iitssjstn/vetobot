@@ -19,7 +19,7 @@ from features import FEATURES, label_at
 M5 = 300_000
 
 
-def market(n, seed, momentum=0.0):
+def market(n, seed, momentum=0.0, step=M5):
     """Nep-koersen. Met momentum > 0 zetten stijgingen vaker door (dan valt er iets te leren)."""
     rnd = random.Random(seed)
     c, price, drift = [], 100.0, 0.0
@@ -29,7 +29,7 @@ def market(n, seed, momentum=0.0):
         price = max(0.01, price * (1 + drift))
         hi = max(o, price) * (1 + abs(rnd.gauss(0, 0.001)))
         lo = min(o, price) * (1 - abs(rnd.gauss(0, 0.001)))
-        c.append([i * M5, o, hi, lo, price, 1000 + rnd.random() * 500])
+        c.append([i * step, o, hi, lo, price, 1000 + rnd.random() * 500])
     return c
 
 
@@ -482,8 +482,8 @@ class AgentTrader(unittest.TestCase):
     def test_learns_on_momentum_and_not_on_random(self):
         import agent
         pairs = ['A/EUR', 'B/EUR', 'C/EUR']
-        good = {p: market(9000, i, momentum=0.6) for i, p in enumerate(pairs)}
-        good['BTC/EUR'] = market(9000, 99, momentum=0.3)
+        good = {p: market(9000, i, momentum=0.6, step=3*M5) for i, p in enumerate(pairs)}
+        good['BTC/EUR'] = market(9000, 99, momentum=0.3, step=3*M5)
         a, r = agent.train_agent({'costPct': 0.2, 'days': 60, 'agent': {}}, '15m', lambda p, tf, d: good[p], pairs)
         self.assertTrue(r['ok'], r)
         self.assertGreater(r['test']['avgPct'], 0)
@@ -498,8 +498,8 @@ class AgentTrader(unittest.TestCase):
         # Exportformaat rekent hetzelfde als sklearn (ook getest in Node met de fixture)
         row = [0.0] * len(a['entry']['features'])
         self.assertTrue(math.isfinite(agent.predict_reg_json(a['entry'], row)))
-        bad = {p: market(9000, i + 20, momentum=0.0) for i, p in enumerate(pairs)}
-        bad['BTC/EUR'] = market(9000, 98, momentum=0.0)
+        bad = {p: market(9000, i + 20, momentum=0.0, step=3*M5) for i, p in enumerate(pairs)}
+        bad['BTC/EUR'] = market(9000, 98, momentum=0.0, step=3*M5)
         _, r2 = agent.train_agent({'costPct': 0.2, 'days': 60, 'agent': {}}, '15m', lambda p, tf, d: bad[p], pairs)
         self.assertFalse(r2['ok'], 'op een willekeurige markt geen valse winst')
         if r2.get('validation') and r2['validation']['totalPct'] <= 0:
@@ -510,8 +510,8 @@ class AgentTrader(unittest.TestCase):
         import server
         s = server
         pairs = ['A/EUR', 'B/EUR', 'C/EUR']
-        good = {p: market(9000, i, momentum=0.6) for i, p in enumerate(pairs)}
-        good['BTC/EUR'] = market(9000, 99, momentum=0.3)
+        good = {p: market(9000, i, momentum=0.6, step=3*M5) for i, p in enumerate(pairs)}
+        good['BTC/EUR'] = market(9000, 99, momentum=0.3, step=3*M5)
         s.write_json('agents.json', {'recipes': {}, 'published': None, 'live': {}, 'round': 0})
         s.write_json('config.json', {'pairs': pairs, 'costPct': 0.2, 'agent': {'enabled': True, 'timeframes': ['15m'], 'coinPool': 'eigen'}})
         orig = s.trainer.fetch_candles
@@ -825,7 +825,7 @@ class Explorer(unittest.TestCase):
         self.assertEqual(s.load_agents()['live']['R']['n'], 1, 'en niet als resultaat in de praktijk')
         self.assertEqual(len(s.agent_extra('15m')), 2, 'maar leert wel mee')
         self.assertEqual(s.agent_extra('15m')[0][-1], 0.75)
-        self.assertEqual(s.agent_extra('15m')[1][-1], 3.0)
+        self.assertEqual(s.agent_extra('15m')[1][-1], 1.5)
         self.assertTrue(s.read_json('agent_trades.json', [])[0]['virtual'])
 
 
@@ -844,8 +844,8 @@ class Patience(unittest.TestCase):
     def test_patience_in_backtest_and_export(self):
         import agent
         pairs = ['A/EUR', 'B/EUR']
-        good = {p: market(9000, i, momentum=0.6) for i, p in enumerate(pairs)}
-        good['BTC/EUR'] = market(9000, 99, momentum=0.3)
+        good = {p: market(9000, i, momentum=0.6, step=3*M5) for i, p in enumerate(pairs)}
+        good['BTC/EUR'] = market(9000, 99, momentum=0.3, step=3*M5)
         fetch = lambda p, tf, d: good[p]
         a1, r1 = agent.train_agent({'costPct': 0.2, 'days': 60, 'agent': {}}, {'timeframe': '15m', 'holdDays': 1}, fetch, pairs)
         a6, r6 = agent.train_agent({'costPct': 0.2, 'days': 60, 'agent': {}}, {'timeframe': '15m', 'holdDays': 1, 'minHold': 6, 'margin': 0.05}, fetch, pairs)
@@ -887,8 +887,8 @@ class FasterAndWalkForward(unittest.TestCase):
     def test_walk_forward_periods(self):
         import agent
         pairs = ['A/EUR', 'B/EUR', 'C/EUR']
-        good = {p: market(12000, i, momentum=0.6) for i, p in enumerate(pairs)}
-        good['BTC/EUR'] = market(12000, 99, momentum=0.3)
+        good = {p: market(12000, i, momentum=0.6, step=3*M5) for i, p in enumerate(pairs)}
+        good['BTC/EUR'] = market(12000, 99, momentum=0.3, step=3*M5)
         seen = []
         orig = agent.learn_entry
         def spy(markets, *a, extra=None, **k):
@@ -1141,8 +1141,8 @@ class Helpers(unittest.TestCase):
         import helper
         s = self.s
         pairs = ['A/EUR', 'B/EUR', 'C/EUR']
-        good = {p: market(9000, i, momentum=0.6) for i, p in enumerate(pairs)}
-        good['BTC/EUR'] = market(9000, 99, momentum=0.3)
+        good = {p: market(9000, i, momentum=0.6, step=3*M5) for i, p in enumerate(pairs)}
+        good['BTC/EUR'] = market(9000, 99, momentum=0.3, step=3*M5)
         s.write_json('agents.json', {'version': s.AGENTS_VERSION, 'recipes': {}, 'published': None, 'live': {}, 'round': 0})
         s.write_json('config.json', {'pairs': pairs, 'costPct': 0.2, 'days': 60,
                                      'agent': {'enabled': True, 'timeframes': ['15m'], 'coinPool': 'eigen'}})
@@ -1284,8 +1284,8 @@ class HonestTesting(unittest.TestCase):
     def test_bot_trades_only_from_before_validation(self):
         import agent
         pairs = ['A/EUR', 'B/EUR']
-        data = {p: market(6000, i, momentum=0.6) for i, p in enumerate(pairs)}
-        data['BTC/EUR'] = market(6000, 99)
+        data = {p: market(6000, i, momentum=0.6, step=3*M5) for i, p in enumerate(pairs)}
+        data['BTC/EUR'] = market(6000, 99, step=3*M5)
         seen = {}
         orig = agent.learn_entry
         def spy(*a, extra=None, **k):
@@ -1373,8 +1373,8 @@ class RealCosts(unittest.TestCase):
     def test_costs_used_in_learning(self):
         import agent
         pairs = ['A/EUR', 'B/EUR', 'C/EUR']
-        good = {p: market(9000, i, momentum=0.6) for i, p in enumerate(pairs)}
-        good['BTC/EUR'] = market(9000, 99, momentum=0.3)
+        good = {p: market(9000, i, momentum=0.6, step=3*M5) for i, p in enumerate(pairs)}
+        good['BTC/EUR'] = market(9000, 99, momentum=0.3, step=3*M5)
         a, r = agent.train_agent({'costPct': 0.2, 'days': 60, 'agent': {}, 'costs': {'A/EUR': 5.0}}, '15m', lambda p, tf, d: good[p], pairs)
         self.assertNotIn('A/EUR', r.get('coins') or [], 'veel te dure coin valt af')
         self.assertTrue(r['test'].get('portfolio'), 'portefeuille in het rapport')
