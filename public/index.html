@@ -412,6 +412,13 @@
   #ln-trial { margin-bottom:16px; background:linear-gradient(115deg,var(--up-soft),transparent 70%),var(--panel); }
   #ln-trial progress { display:block; width:100%; margin:14px 0 6px; height:10px; accent-color:var(--up); }
   @media(max-width:950px){ .vb-grid { grid-template-columns:minmax(0,1fr); } .vb-card {padding:15px;} }
+  .hub-tabs { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:6px; }
+  .hub-tabs .btn { justify-content:center; min-height:40px; }
+  .hub-actions { margin:12px 0; align-items:center; }
+  #hub-purpose { flex:1 1 200px; font-size:14px; }
+  #hub-status:empty { display:none; }
+  [data-trpane] { grid-template-columns:minmax(0,1fr); }
+  @media(max-width:600px){ .hub-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 </style>
 </head>
 <body>
@@ -512,9 +519,7 @@
     <button class="nav" data-view="signals"><svg class="i"><use href="#i-pulse"/></svg>AI-signalen<span class="count" id="c-signals"></span></button>
     <button class="nav" data-view="aichat"><svg class="i"><use href="#i-chat"/></svg>AI-chat</button>
     <button class="nav" data-view="market"><svg class="i"><use href="#i-chart"/></svg>Markt<span class="count" id="c-market"></span></button>
-    <div class="nav-group">AI-trader &amp; leren</div>
-    <button class="nav" data-view="trainer" id="nav-trainer" hidden><svg class="i"><use href="#i-cpu"/></svg>Trainer<span class="count" id="c-trainer"></span></button>
-    <button class="nav" data-view="learning"><svg class="i"><use href="#i-target"/></svg>AI &amp; leren</button>
+    <button class="nav" data-view="learning"><svg class="i"><use href="#i-target"/></svg>AI &amp; leren<span class="count" id="c-trainer" data-ai-admin hidden></span></button>
     <div class="nav-group">Systeem</div>
     <button class="nav" data-view="activity"><svg class="i"><use href="#i-list"/></svg>Activiteit</button>
     <button class="nav" data-view="users" id="nav-users" hidden><svg class="i"><use href="#i-users"/></svg>Gebruikers<span class="count" id="c-users"></span></button>
@@ -617,18 +622,35 @@
     </section>
 
     <section data-section="learning" hidden>
-      <div class="panel vb-card" id="ln-trial" hidden></div>
+      <div class="tabs hub-tabs" role="tablist" aria-label="AI en leren">
+        <button class="btn primary" type="button" role="tab" data-trtab="overview" aria-selected="true">Overzicht</button>
+        <button class="btn" type="button" role="tab" data-trtab="results">Prestaties</button>
+        <button class="btn" type="button" role="tab" data-trtab="agent" data-ai-admin hidden>Training</button>
+        <button class="btn" type="button" role="tab" data-trtab="server" data-ai-admin hidden>Instellingen</button>
+      </div>
+      <div class="row-actions hub-actions">
+        <span id="hub-purpose" class="muted">Hoe staat de AI ervoor?</span>
+        <button class="btn sm" type="button" id="ln-refresh">Vernieuwen</button><span class="msg" id="ln-msg"></span>
+      </div>
+      <div id="hub-status" class="help" data-ai-admin hidden></div>
+      <div class="tabpane" data-trpane="overview">
+        <p class="muted">De leercontrole gebruikt paper en live samen. De trend vergelijkt de laatste 30 dagen met de 30 dagen daarvoor, zonder verkennerstrades.</p>
       <div class="panel" id="ln-check" style="margin-bottom:16px"><div class="panel-h"><h2><svg class="i"><use href="#i-check"/></svg>Wordt de AI beter?</h2><span class="hint" id="ln-check-hint"></span></div>
         <div class="panel-b" id="ln-check-body"><p class="muted" style="margin:0">Laden…</p></div></div>
+      <div class="panel vb-card" id="ln-trial" hidden></div>
       <div class="panel" id="ln-venue" style="margin-bottom:16px"><div class="panel-h"><h2><svg class="i"><use href="#i-link"/></svg>Bitvavo ↔ Bybit</h2><span class="hint" id="ln-venue-hint"></span></div>
         <details class="panel-b" id="ln-venue-fold"><summary style="cursor:pointer;font-size:13.5px" id="ln-venue-sum">Toon de vergelijking</summary><div style="margin-top:10px"><div id="ln-venue-body"><p class="muted" style="margin:0">Laden…</p></div>
           <div class="row-actions" style="margin:12px 0 0;flex-wrap:wrap"><button class="btn sm" type="button" id="ln-venue-refresh">Opnieuw vergelijken</button><span class="msg" id="ln-venue-msg"></span></div></div></details></div>
+      </div>
+      <div class="tabpane" data-trpane="results" hidden>
+        <p class="help">Deze filters gelden voor het beslissingsdagboek. Modelversies en trainingen komen uit het gedeelde register.</p>
       <div class="row-actions" style="margin:0 0 14px;flex-wrap:wrap">
         <select id="ln-mode" aria-label="Modus" style="width:auto"><option value="">Huidige modus</option><option value="paper">Paper</option><option value="live">Live</option></select>
         <select id="ln-days" aria-label="Periode" style="width:auto"><option value="7">7 dagen</option><option value="30" selected>30 dagen</option><option value="90">90 dagen</option><option value="365">1 jaar</option></select>
-        <button class="btn sm" type="button" id="ln-refresh">Vernieuwen</button><span class="msg" id="ln-msg"></span>
       </div>
       <div class="grid tiles gap" id="ln-tiles"></div>
+      <div class="panel gap"><div class="panel-h"><h2><svg class="i"><use href="#i-pulse"/></svg>Beslissingsanalyse</h2><span class="hint" id="ln-dec-hint"></span></div>
+        <div class="panel-b" id="ln-decisions"></div></div>
       <div class="panel gap"><div class="panel-h"><h2><svg class="i"><use href="#i-target"/></svg>Modelprestaties</h2><span class="hint" id="ln-model-hint"></span></div>
         <div class="panel-b" id="ln-models"></div></div>
       <div class="panel gap"><div class="panel-h"><h2><svg class="i"><use href="#i-chart"/></svg>Praktijk tegen verwachting</h2>
@@ -636,17 +658,18 @@
         <div class="panel-b" id="ln-practice"></div></div>
       <div class="panel gap"><div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Trainingsgeschiedenis</h2><span class="hint" id="ln-hist-hint"></span></div>
         <div class="panel-b" id="ln-history"></div></div>
-      <div class="panel gap"><div class="panel-h"><h2><svg class="i"><use href="#i-pulse"/></svg>Beslissingsanalyse</h2><span class="hint" id="ln-dec-hint"></span></div>
-        <div class="panel-b" id="ln-decisions"></div></div>
-    </section>
-    <section data-section="trainer" hidden>
-      <div class="tabs" role="tablist" aria-label="Onderdelen van de trainer">
-        <button class="btn primary" type="button" role="tab" data-trtab="agent">AI-trader</button>
-        <button class="btn" type="button" role="tab" data-trtab="beter">Wordt hij beter?</button>
-        <button class="btn" type="button" role="tab" data-trtab="server">Leerserver</button>
-        <button class="btn" type="button" role="tab" data-trtab="strat">Strategieën</button>
+        <div data-ai-admin hidden>
+      <div class="panel" data-agentpanel hidden>
+        <div class="panel-h"><h2><svg class="i"><use href="#i-pulse"/></svg>Tradeverloop per week</h2><span class="hint" id="rw-hint"></span></div>
+        <div class="panel-b" id="rw-body"></div>
       </div>
-      <div class="tabpane" data-trpane="agent">
+      <div class="panel gap" id="tr-team-panel" hidden>
+        <div class="panel-h"><h2><svg class="i"><use href="#i-pulse"/></svg>Samenwerking AI + model</h2><span class="hint" id="tw-hint"></span></div>
+        <div class="panel-b" id="tw-body"></div>
+      </div>
+        </div>
+      </div>
+      <div class="tabpane" data-trpane="agent" hidden>
       <div class="panel">
         <div class="panel-h"><h2><svg class="i"><use href="#i-cpu"/></svg>Wat doet de trainer?</h2><span class="hint" id="tr-badge"></span></div>
         <div class="panel-b" id="tr-now"></div>
@@ -668,6 +691,24 @@
         <div class="scroll" id="ag-table"></div>
         <div class="scroll" id="ag-costs"></div>
       </div>
+      <div class="panel gap" data-agentpanel hidden>
+        <div class="panel-h"><h2><svg class="i"><use href="#i-cpu"/></svg>Helpers</h2><span class="hint" id="hl-hint"></span></div>
+        <div class="panel-b" id="hl-body"></div>
+      </div>
+      <div class="panel gap" id="tr-micro-panel" hidden>
+        <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>Orderboek en transacties</h2><span class="hint" id="mc-hint"></span></div>
+        <div class="panel-b" id="mc-body"></div>
+        <div class="scroll" id="mc-table"></div>
+      </div>
+      <details class="trgroup gap" id="tg-log">
+        <summary><span class="tg-title">Logboek</span><span class="tg-sub">technische regels van de trainer, live</span></summary>
+        <div class="panel gap">
+        <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>Logboek</h2><span class="hint">live, nieuwste onderaan</span></div>
+        <pre class="tr-log" id="tr-log"></pre>
+      </div>
+      </details>
+      </div>
+      <div class="tabpane" data-trpane="server" hidden>
       <div class="panel gap" data-agentpanel hidden>
         <div class="panel-h"><h2><svg class="i"><use href="#i-gear"/></svg>Instellingen AI-trader</h2></div>
         <form class="panel-b" id="ag-form">
@@ -692,30 +733,9 @@
           <div class="row-actions"><button class="btn primary" type="submit">Opslaan</button><span class="msg" id="ag-msg"></span></div>
         </form>
       </div>
-      </div>
-      <div class="tabpane" data-trpane="beter" hidden>
       <div class="panel" data-agentpanel hidden>
-        <div class="panel-h"><h2><svg class="i"><use href="#i-pulse"/></svg>Wordt hij beter?</h2><span class="hint" id="rw-hint"></span></div>
-        <div class="panel-b" id="rw-body"></div>
-      </div>
-      <div class="panel" data-agentpanel hidden>
-        <div class="panel-h"><h2><svg class="i"><use href="#i-target"/></svg>Live & paper-test</h2></div>
+        <div class="panel-h"><h2><svg class="i"><use href="#i-target"/></svg>Live-toelating en paperresultaten</h2></div>
         <div class="panel-b" id="ag-live"></div>
-      </div>
-      <div class="panel gap" id="tr-team-panel" hidden>
-        <div class="panel-h"><h2><svg class="i"><use href="#i-pulse"/></svg>Samenwerking AI + model</h2><span class="hint" id="tw-hint"></span></div>
-        <div class="panel-b" id="tw-body"></div>
-      </div>
-      </div>
-      <div class="tabpane" data-trpane="server" hidden>
-      <div class="panel gap" data-agentpanel hidden>
-        <div class="panel-h"><h2><svg class="i"><use href="#i-cpu"/></svg>Helpers</h2><span class="hint" id="hl-hint"></span></div>
-        <div class="panel-b" id="hl-body"></div>
-      </div>
-      <div class="panel gap" id="tr-micro-panel" hidden>
-        <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>Orderboek en transacties</h2><span class="hint" id="mc-hint"></span></div>
-        <div class="panel-b" id="mc-body"></div>
-        <div class="scroll" id="mc-table"></div>
       </div>
       <details class="trgroup gap" id="tg-model">
         <summary><span class="tg-title">Voorspelmodel voor de AI</span><span class="tg-sub">het model dat de AI bij elk signaal een winstkans geeft · instellingen, schema en eerdere trainingen</span></summary>
@@ -744,15 +764,8 @@
         <div class="scroll" id="tr-history"></div>
       </div>
       </details>
-      <details class="trgroup gap" id="tg-log">
-        <summary><span class="tg-title">Logboek</span><span class="tg-sub">technische regels van de trainer, live</span></summary>
-        <div class="panel gap">
-        <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>Logboek</h2><span class="hint">live, nieuwste onderaan</span></div>
-        <pre class="tr-log" id="tr-log"></pre>
-      </div>
-      </details>
-      </div>
-      <div class="tabpane" data-trpane="strat" hidden>
+        <details class="trgroup gap" id="legacy-strategies">
+          <summary><span class="tg-title">Klassieke strategieën</span><span class="tg-sub">Alleen bij uitgeschakelde AI-trader</span></summary>
       <div class="help" style="margin:0">Oude methode: de strategie-zoeker en het zelflerend kiezen (bandit). Vervangen door de AI-trader; alleen in gebruik als de AI-trader uit staat.</div>
         <div class="panel gap" id="tr-search-panel" hidden>
         <div class="panel-h"><h2><svg class="i"><use href="#i-target"/></svg>Strategie-zoeker</h2><span class="hint" id="ss-hint"></span></div>
@@ -775,6 +788,7 @@
         <div class="panel-b" id="bd-body" style="padding-bottom:6px"></div>
         <div class="scroll" id="bd-table"></div>
       </div>
+        </details>
       </div>
     </section>
 
@@ -1109,7 +1123,7 @@
         <div class="panel-b">
           <p class="muted" style="margin:0 0 6px;font-size:13.5px"><b>vetobot-trainer</b> op je VPS leert van maanden koersgeschiedenis en van je eigen trades. Hij maakt twee dingen:
             de <b>AI-trader</b>, die zelf beslist wanneer hij koopt en verkoopt (aanzetten bij Strategie), en een <b>voorspelmodel</b> dat de AI bij elk signaal een winstkans geeft.
-            Alles wat de trainer doet en denkt zie je op de pagina <a href="#" data-go="trainer">Trainer</a>.</p>
+            Alles wat de trainer doet en denkt zie je op de pagina <a href="#" data-go="trainer">AI &amp; leren → Training</a>.</p>
           <form id="ml-form" data-admin>
             <div class="fields" style="margin-top:12px">
               <div><label for="ml-url">Adres van de trainer <span class="kstate" id="st-trainerUrl"></span></label>
@@ -1385,11 +1399,15 @@ const isOn = (section) => !document.querySelector(`[data-section="${section}"]`)
 function show(view) {
   for (const v of ['setup', 'login', 'register', 'app']) $(`view-${v}`).hidden = v !== view;
   clearTimeout(pollTimer);
+  if (view !== 'app') clearTimeout(trTimer);
   if (view === 'app') {
     load().then(poll).catch(() => {});
     // Pagina uit de link (#trades), anders de laatst bekeken pagina (per browser).
     let start = location.hash.slice(1);
     if (!titles[start]) { try { start = localStorage.getItem('vb-page') ?? ''; } catch { start = ''; } }
+    if (start === 'learning' || start === 'trainer') {
+      try { const tab = localStorage.getItem('trtab'); if (tab) showTab('tr',oldTrTabs[tab] ?? tab); } catch {}
+    }
     go(titles[start] && (start !== 'users' || me?.role === 'admin') ? start : 'dashboard');
   }
 }
@@ -1417,6 +1435,8 @@ new MutationObserver((muts) => {
 }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
 
 function go(section, anchor) {
+  const legacyTrainer = section === 'trainer';
+  if (legacyTrainer) section = 'learning';
   const current = document.querySelector('[data-section]:not([hidden])')?.dataset.section;
   if (current !== section) clearMessages();
   document.querySelectorAll('[data-section]').forEach(s => s.hidden = s.dataset.section !== section);
@@ -1426,14 +1446,21 @@ function go(section, anchor) {
   render();
   if (section === 'settings') { renderSettings(); loadMarkets(); loadKeys(); loadModel(); }
   if (section === 'users') loadUsers();
-  if (section === 'trainer') loadTrainer();
-  if (section === 'learning') loadLearning();
+  if (section === 'learning') {
+    if (legacyTrainer) showTab('tr','agent');
+    loadLearning();
+    if (me?.role === 'admin') loadTrainer();
+  } else clearTimeout(trTimer);
   if (section === 'aichat' && Date.now() - (chatsLoadedAt ?? 0) > 1000) loadChats();
   else if (section === 'aichat') renderChats();
   if (anchor) {
     // Een link naar een blok opent eerst de tab waar dat blok in staat (Trainer of Instellingen).
     const tr = $(anchor)?.closest('[data-trpane]');
-    if (tr) showTab('tr', tr.dataset.trpane);
+    if (tr) {
+      showTab('tr', tr.dataset.trpane);
+      const group = $(anchor).closest('details.trgroup');
+      if (group) group.open = true;
+    }
     const st = $(anchor)?.closest('[data-stpane]');
     if (st) showTab('st', st.dataset.stpane);
     setTimeout(() => $(anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
@@ -1637,7 +1664,8 @@ function render() {
   me = s.user ?? me;
   $('side-user').textContent = me?.username ?? '';
   $('nav-users').hidden = me?.role !== 'admin';
-  $('nav-trainer').hidden = me?.role !== 'admin';
+  document.querySelectorAll('[data-ai-admin]').forEach(el => { el.hidden = me?.role !== 'admin'; });
+  if (me?.role !== 'admin' && document.querySelector('[data-trtab][data-ai-admin][aria-selected="true"]')) showTab('tr','overview');
   $('pause').innerHTML = s.halted?.manual ? `${icon('play')}<span>Hervatten</span>` : `${icon('pause')}<span>Pauzeren</span>`;
   $('c-market').textContent = s.pairs.length;
   $('c-positions').textContent = s.positions.length || '';
@@ -2204,7 +2232,7 @@ function renderModel() {
   if (admin && t && !t.error) {
     const hist = (t.history ?? []).slice(0, 5);
     parts.push(`<div class="sub-h">Trainer</div>
-      <div class="help" style="margin-top:0">${t.running ? '<span class="badge wait">training loopt…</span> Dit duurt een paar minuten.' : t.nextRunAt ? `Volgende training: <b>${esc(String(t.nextRunAt).replace('T', ' '))}</b>.` : 'Training van dit model staat uit (Trainer → Wanneer trainen).'}
+      <div class="help" style="margin-top:0">${t.running ? '<span class="badge wait">training loopt…</span> Dit duurt een paar minuten.' : t.nextRunAt ? `Volgende training: <b>${esc(String(t.nextRunAt).replace('T', ' '))}</b>.` : 'Training van dit model staat uit (AI &amp; leren → Instellingen → Voorspelmodel).'}
         Instellingen: ${esc(t.config?.timeframe ?? '?')}-candles, doel +${nl(t.config?.targetPct)}% / stop −${nl(t.config?.stopPct)}%, ${t.config?.pairs?.length ? `${t.config.pairs.length} coins` : `top ${t.config?.topN} coins op volume`}.</div>
       ${hist.length ? `<ul class="muted" style="margin:6px 0 0;padding-left:18px;font-size:13px">${hist.map((h) => `<li>${esc(String(h.finishedAt ?? h.startedAt ?? '').replace('T', ' '))}: ${h.published ? `<span class="up">nieuw model gepubliceerd</span> (AUC ${nl(h.metrics?.auc, 3)})` : `<span class="warnc">geen nieuw model</span>: ${esc(h.reason ?? '')}`}</li>`).join('')}</ul>` : ''}`);
   } else if (admin && t?.error) {
@@ -2246,15 +2274,19 @@ let trData = null, trTimer = null;
 const TR_PHASES = [['markets', 'Coins kiezen'], ['fetch', 'Koersen ophalen'], ['train', 'Model trainen'], ['test', 'Testen']];
 async function loadTrainer() {
   clearTimeout(trTimer);
+  if (me?.role !== 'admin') return;
   try { trData = await api('api/admin/trainer/status'); renderTrainer(); }
-  catch (err) { $('tr-now').innerHTML = `<div class="msg err">${esc(err.message)}</div>`; }
+  catch (err) { $('hub-status').textContent = 'Trainer onbereikbaar. Eerdere gegevens kunnen verouderd zijn.'; $('tr-now').innerHTML = `<div class="msg err">${esc(err.message)}</div>`; }
   // Tijdens een training elke 8 sec bijwerken, anders elke 20 sec.
-  if (isOn('trainer')) trTimer = setTimeout(loadTrainer, trData?.trainer?.running ? 8000 : 20000);
+  if (!$('view-app').hidden && isOn('learning') && me?.role === 'admin') trTimer = setTimeout(loadTrainer,
+    trData?.trainer?.running || trData?.trainer?.agent?.busy ? 8000 : 20000);
 }
 function renderTrainer() {
   const d = trData; if (!d) return;
   const nl = (v, dd = 1) => v == null ? '–' : Number(v).toFixed(dd).replace('.', ',');
   const when = (iso) => iso ? esc(String(iso).replace('T', ' ').slice(0, 16)) : '–';
+  $('hub-status').textContent = !d.configured ? 'Geen leerserver gekoppeld. Ga naar Instellingen → Trainer-koppeling.' :
+    !d.trainer ? 'Leerserver niet bereikbaar. Eerdere gegevens kunnen verouderd zijn.' : '';
   if (!d.configured || !d.trainer?.agent) renderLab(null, nl);
   if (!d.configured) {
     $('tr-badge').innerHTML = '<span class="badge soft">niet gekoppeld</span>';
@@ -2294,7 +2326,7 @@ function renderTrainer() {
       catch (err) { $('tr-msg').className = 'msg err'; $('tr-msg').textContent = err.message; }
     };
   }
-  $('c-trainer').textContent = t?.running ? '●' : '';
+  $('c-trainer').textContent = t?.running || t?.agent?.busy ? '●' : '';
 
   // Huidig model (zoals de bot het gebruikt)
   const m = d.model;
@@ -2606,8 +2638,8 @@ function rewardsRender(rw, trend, sign, nl) {
   const tabs = [['alle', 'Alles'], ['ai', 'AI-trader'], ['verkenner', 'Verkenner']].map(([k, l]) =>
     `<button class="btn sm${rwWho === k ? ' primary' : ''}" type="button" data-rw="${k}">${l}</button>`).join(' ');
   const tr = rw.trend;
-  const verdict = { beter: ['up', 'hij wordt beter'], slechter: ['down', 'hij wordt slechter'], gelijk: ['', 'ongeveer gelijk'], 'te weinig': ['', 'nog te weinig trades om te zeggen'] }[tr.verdict];
-  const concl = `<p style="margin:0 0 10px"><b>Conclusie: <span class="${verdict[0]}">${verdict[1]}</span>.</b> Laatste 14 dagen: ${tr.recent.n} trades, gemiddeld ${tr.recent.avgPct == null ? '–' : sign(tr.recent.avgPct)}`
+  const verdict = { beter: ['up', 'hoger gemiddelde'], slechter: ['down', 'lager gemiddelde'], gelijk: ['', 'ongeveer gelijk'], 'te weinig': ['', 'nog te weinig trades om te zeggen'] }[tr.verdict];
+  const concl = `<p style="margin:0 0 10px"><b>14-daags gemiddelde inclusief verkenner · <span class="${verdict[0]}">${verdict[1]}</span>.</b> Laatste 14 dagen: ${tr.recent.n} trades, gemiddeld ${tr.recent.avgPct == null ? '–' : sign(tr.recent.avgPct)}`
     + ` · de 14 dagen daarvoor: ${tr.before.n} trades, gemiddeld ${tr.before.avgPct == null ? '–' : sign(tr.before.avgPct)}.`
     + (tr.recent.expectError != null && tr.before.expectError != null ? ` Zijn verwachting zit er nu gemiddeld ${nl(tr.recent.expectError, 2)}%-punt naast (was ${nl(tr.before.expectError, 2)}): ${tr.recent.expectError < tr.before.expectError ? 'hij voorspelt beter' : 'nog niet beter'}.` : '') + '</p>';
   const legend = `<div class="muted" style="font-size:12.5px;margin:6px 0 4px;display:flex;gap:14px;flex-wrap:wrap">
@@ -2633,7 +2665,7 @@ function rewardsRender(rw, trend, sign, nl) {
   const why = wn?.total ? `<div class="sub-h" style="margin:4px 0 6px">${icon('target')}Waarom koopt de AI-trader (niet)? <span class="muted" style="font-weight:500">laatste 24 uur, per beoordeelde candle</span></div>`
     + `<div style="font-size:13.5px;line-height:1.7;margin:0 0 12px">${Object.entries(wn.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="badge ${k === 'wil kopen' ? 'ok' : 'soft'}">${esc(WN[k] ?? k)}: ${n}×</span>`).join(' ')}`
     + (wn.bestBelow ? `<br><span class="muted">Hoogste verwachting onder de drempel: ${sign(wn.bestBelow.q)} (drempel ${sign(wn.bestBelow.thr)}); gemiddeld ${nl(wn.avgGap, 2)}%-punt te laag.</span>` : '') + '</div>' : '';
-  el.innerHTML = concl + why + `<div class="row-actions" style="margin:0 0 4px">${tabs}</div>` + legend + rewardChart(pts, sign)
+  el.innerHTML = concl + why + `<div class="row-actions" style="margin:0 0 4px">Grafiek tonen voor ${tabs}</div>` + legend + rewardChart(pts, sign)
     + `<div class="sub-h" style="margin:16px 0 6px">${icon('list')}Per week</div><div class="scroll">${weeks}</div>`
     + `<div class="sub-h" style="margin:16px 0 6px">${icon('target')}Vindt de leerserver betere recepten?</div><p class="muted" style="margin:0 0 8px;font-size:13.5px">Per dag het beste resultaat op de validatie van de recepten die hij die dag trainde. Gaat dit omhoog, dan vindt hij betere manieren van handelen.</p><div class="scroll">${rt}</div>`;
 }
@@ -2670,6 +2702,13 @@ function rewardChart(pts, sign) {
 // Trainer en Instellingen in tabbladen; de laatst gekozen tab onthouden (per browser).
 // kind 'tr' = Trainer (data-trtab/data-trpane), 'st' = Instellingen (data-sttab/data-stpane).
 function showTab(kind, name) {
+  if (kind === 'tr') {
+    if (['server','agent'].includes(name) && me?.role !== 'admin') name = 'overview';
+    const help = { overview:'Hoe staat de AI ervoor?', results:'Welke beslissingen en resultaten zie ik?',
+      agent:'Wat leert de trainer nu?', server:'Hoe leert de AI en welke recepten mogen live?' };
+    if (!Object.hasOwn(help, name)) name = 'overview';
+    $('hub-purpose').textContent = help[name];
+  }
   if (!document.querySelector(`[data-${kind}pane="${name}"]`)) return;
   document.querySelectorAll(`[data-${kind}pane]`).forEach((el) => { el.hidden = el.dataset[`${kind}pane`] !== name; });
   document.querySelectorAll(`[data-${kind}tab]`).forEach((b) => { const on = b.dataset[`${kind}tab`] === name; b.classList.toggle('primary', on); b.setAttribute('aria-selected', String(on));
@@ -2679,7 +2718,6 @@ function showTab(kind, name) {
   });
   try { localStorage.setItem(`${kind}tab`, name); } catch { /* geen opslag: geen probleem */ }
 }
-const showTrTab = (name) => showTab('tr', name);
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-trtab], [data-sttab]');
   if (!b) return;
@@ -2687,10 +2725,8 @@ document.addEventListener('click', (e) => {
   window.scrollTo({ top: 0 });
 });
 // Oude tabnamen van de Trainer (vóór de nieuwe indeling) naar de nieuwe tab.
-const oldTrTabs = { overzicht: 'agent', recepten: 'agent', beloningen: 'beter', live: 'beter', overig: 'server' };
-for (const kind of ['tr', 'st']) {
-  try { const t = localStorage.getItem(`${kind}tab`); if (t) showTab(kind, kind === 'tr' ? (oldTrTabs[t] ?? t) : t); } catch { /* geen opslag */ }
-}
+const oldTrTabs = { overzicht: 'overview', recepten: 'agent', beloningen: 'results', beter: 'results', live: 'server', overig: 'server', strat: 'server' };
+try { const tab = localStorage.getItem('sttab'); if (tab) showTab('st', tab); } catch {}
 // Helpers: andere apparaten die recepten trainen voor de leerserver.
 let hlShow = false;
 let hlPair = null;
@@ -2785,7 +2821,7 @@ function renderLab(a, nl) {
       ${(lab.features ?? []).map(f=>`<div class="vb-line"><span>${esc(f.name)}</span><b>+${nl(f.delta,4)}</b></div>`).join('') || 'Geen verbetering gemeten.'}
     </div>` : '';
   $('ag-research-body').innerHTML = `
-    ${progress ? `<p>${esc(progress.text)}</p><progress style="width:100%" value="${Number(progress.done)}" max="${Number(progress.total)}" aria-label="Trainingsfase"></progress>` : ''}
+    ${progress ? `<progress style="width:100%" value="${Number(progress.done)}" max="${Number(progress.total)}" aria-label="Trainingsfase"></progress>` : ''}
     <div class="vb-line"><span>Dubbele rondes overgeslagen <b>${esc(a.duplicates)}</b></span><span>Vroeg gestopt <b>${esc(a.pruned)}</b></span></div>
     <h3>AI-speeltuin · ${a.config?.labEvery ? 'aan' : 'uit'}</h3>
     ${lab.at ? `<p>Laatste simulatie · ${time(lab.at)} · ${esc(lab.recipe)}</p>` : ''}
@@ -2815,7 +2851,7 @@ function renderAgent(t, nl) {
   const bot = state?.agent;
   const botOn = Number(state?.strategy?.agentMode ?? 0) === 1;
   $('ag-body').innerHTML = `<p class="muted" style="margin:0 0 10px;font-size:13.5px">De AI-trader zoekt zelf de beste manier van traden. Elke ronde probeert hij een <b>recept</b>: op welke candle-tijd, hoe lang hij hooguit vasthoudt, hoe uitgebreid zijn model is en hoe ver hij vooruitkijkt. Per recept leert hij zelf wanneer kopen en verkopen loont, kiest hij zelf de coins en hoe kieskeurig hij is, en wordt hij eerlijk getest op een periode die hij nooit zag. Hij vertrouwt een recept pas als het <b>in meerdere rondes</b> standhoudt, en weegt <b>verlies beperken</b> zwaar mee: liever iets minder winst dan diepe dalen. Hij rangschikt recepten op <b>winst ten opzichte van de grootste terugval</b>, telt alleen winst die <b>beter is dan meedobberen met de markt</b> tijdens dezelfde trades, en gebruikt een recept met een terugval van meer dan 25% <b>nooit</b>, ook niet om in paper te oefenen.</p>`
-    + (a.busy && a.progress ? `<p style="margin:0 0 8px"><b>Nu aan het leren:</b> ${esc(a.progress.text ?? '')}</p>` : a.enabled && a.nextAt ? `<p style="margin:0 0 8px">Volgende leerronde: <b>${whenAt(a.nextAt)}</b></p>` : '')
+    + (!a.busy && a.enabled && a.nextAt ? `<p style="margin:0 0 8px">Volgende leerronde: <b>${whenAt(a.nextAt)}</b></p>` : '')
     + (cur ? `<div class="alert ${a.stage === 'oefenen' ? '' : a.stage === 'geblokkeerd' ? 'err' : 'ok'}" style="margin:0 0 10px">${icon('target')}<div><b>De bot handelt nu met:</b> ${esc(cur.text)} · <span class="badge ${st?.[0] ?? 'soft'}">${esc(st?.[1] ?? a.stage ?? '')}</span>`
       + `<br>Coins: ${esc((a.coins ?? []).join(', ') || '–')}`
       + ((bot?.recipes ?? []).some((r) => r.approved || r.risky) ? `<br><b>Live aangezet:</b> ${(bot.recipes.filter((r) => r.approved || r.risky)).map((r) => `${esc(recipeName(a, r.recipe))}${r.risky ? ' (eigen risico)' : ''}`).join('; ')}` : '')
@@ -3250,7 +3286,7 @@ async function loadLearning() {
   }
 }
 ['ln-mode', 'ln-days'].forEach((id) => $(id).addEventListener('change', loadLearning));
-$('ln-refresh').onclick = loadLearning;
+$('ln-refresh').onclick = () => { loadLearning(); if (me?.role === 'admin') loadTrainer(); };
 
 function renderLearning() {
   const d = lnData;
@@ -3290,10 +3326,10 @@ function renderLearning() {
     const br = { ...(m(v).byRegime ?? {}), ...Object.fromEntries(Object.entries(m(v).byVolatility ?? {}).map(([k, x]) => [`vol. ${k}`, x])) };
     return Object.entries(br).filter(([, x]) => x && x.trades).map(([k, x]) => `<span style="white-space:nowrap" title="${esc(k)}: ${x.trades} trades, ${x.winRate != null ? Math.round(x.winRate) + '% met winst' : ''}">${esc(k)} ${pc(x.avgPct)}</span>`).join(' · ') || '<span class="muted">–</span>';
   };
-  $('ln-model-hint').textContent = r.thresholds ? `promotie bij ≥ ${nl(r.thresholds.promoteMinGainPct ?? 5, 0)}% beter, ≥ ${r.thresholds.promoteMinRounds ?? 2} rondes` : '';
+  $('ln-model-hint').textContent = r.forward ? 'Vooruittoets · zie Overzicht' : 'Gedeeld modelregister';
   $('ln-models').innerHTML = !regOk
     ? `<p class="muted" style="margin:0">${esc(r.error ? `Modelversies niet op te halen: ${r.error}. Is de leerserver bijgewerkt?` : r.reason ?? 'Geen leerserver gekoppeld.')}</p>`
-    : `<p class="muted" style="margin:0 0 8px;font-size:13.5px">Alleen een model dat in de eindtest (een periode die het nooit zag) aantoonbaar beter is dan het actieve, wordt gebruikt — en dan eerst in paper. Live blijft altijd jouw eigen akkoord per recept (Trainer → Live). Een hoger rendement alleen is niet genoeg: ook terugval en profit factor tellen. <b>Rendement eindtest</b> is een echte portefeuille in de eindtest (zoveel trades tegelijk als de bot, elk een gelijk deel van het vermogen), geen optelsom van alle trades.</p>
+    : `<p class="muted" style="margin:0 0 8px;font-size:13.5px">De eindtest toont een gesimuleerde portefeuille. Bij een vooruittoets krijgen de actieve versie en de uitdagers dezelfde nieuwe periode. De uitkomst staat onder Overzicht. Live-toelating beheer je per recept onder AI &amp; leren → Instellingen.</p>
       <div class="scroll">${table(promoted, [
         ['Versie', (v) => `<b>v${v.version}</b>${v.active ? ' <span class="badge ok">actief</span>' : ''}${r.pinned === v.version ? ' <span class="badge wait">vast</span>' : ''}`],
         ['Proef', (v) => { const pr = v.probation; if (!pr?.status) return '<span class="muted">–</span>';
@@ -4105,7 +4141,7 @@ const HELP = {
   'r-bookcost': 'Orderboek-check bij het kopen. De bot rekent uit tegen welke prijs je inzet écht gevuld wordt als hij door het orderboek loopt, en hoeveel dat boven de middenprijs ligt (halve spread plus wat je "opeet" van het boek). Is dat meer dan dit, dan koopt hij niet. Ook paper-trades worden nu tegen deze echte vulprijs gedaan, zodat paper eerlijker is. 0 = uit.',
   'r-slip': 'Alleen voor paper, als het orderboek niet bereikbaar is (anders vult paper tegen de echte prijzen in het boek). Live koop je iets duurder en verkoop je iets goedkoper dan de laatste koers (de spread). Met slippage doet paper dat ook na, zodat je resultaten eerlijker zijn. Grote coins: 0,05 tot 0,1%. Kleine coins: soms 0,3% of meer.',
   'st-mlbandit': 'Zelflerend: de bevestigde strategieën van de strategie-zoeker bepalen zelf wanneer er gekocht wordt, elk op haar eigen candle-tijd en met een eigen model, doel, stop en maximale duur (los van je eigen candle-instelling). Willen er meerdere kopen, dan kiest de bot er één. Na elke gesloten trade krijgt die strategie een beloning: de echte winst of het verlies. Strategieën die geld opleverden kiest hij daarna vaker; de andere probeert hij af en toe opnieuw, want het kan geluk geweest zijn of de markt kan veranderd zijn. Recente trades tellen zwaarder. De gekozen strategie bepaalt voor die trade de stop, het winstdoel en de maximale duur (jouw ATR-stop en trailing stop gelden dan niet). Zolang er nog geen bevestigde strategie is, koopt de bot hiermee niets. Een positie van een strategie wordt alleen gesloten op haar eigen stop, doel of maximale duur (of handmatig). Paper en live delen hetzelfde geheugen.',
-  'st-agent': 'De AI-trader van de trainer beslist zelf wanneer hij koopt en wanneer hij verkoopt: geen vaste winstdoelen of regels. Hij kijkt op zijn eigen candle-tijd (die hij zelf kiest) en verkoopt zodra hij van langer vasthouden niets meer verwacht. Alleen de noodstop (instelbaar op de pagina Trainer) en een maximale duur gelden als vangnet. De AI-controleur (Instellingen → AI-controleur) blijft meekijken, en de orderboek-check blijft gelden. Live handelt hij pas als een recept alle eisen voor live haalt (pagina Trainer → Live-toelating) én jij het daar zelf toestaat; in paper zodra hij in de test winst maakte (of eerder als oefening, als "Oefenen in paper" aan staat). Staat dit aan, dan geldt de oude strategie-keuze niet (die wordt verborgen). Staan de AI-trader én de strategieën uit, dan koopt de bot niets nieuws.',
+  'st-agent': 'De AI-trader van de trainer beslist zelf wanneer hij koopt en wanneer hij verkoopt: geen vaste winstdoelen of regels. Hij kijkt op zijn eigen candle-tijd (die hij zelf kiest) en verkoopt zodra hij van langer vasthouden niets meer verwacht. Alleen de noodstop (instelbaar op de pagina Trainer) en een maximale duur gelden als vangnet. De AI-controleur (Instellingen → AI-controleur) blijft meekijken, en de orderboek-check blijft gelden. Live handelt hij pas als een recept alle eisen voor live haalt (pagina AI &amp; leren → Instellingen → Live-toelating) én jij het daar zelf toestaat; in paper zodra hij in de test winst maakte (of eerder als oefening, als "Oefenen in paper" aan staat). Staat dit aan, dan geldt de oude strategie-keuze niet (die wordt verborgen). Staan de AI-trader én de strategieën uit, dan koopt de bot niets nieuws.',
   'st-agentexplore': 'Alleen in paper, nooit live. De verkenner koopt kansen die de AI-trader laat liggen (onder zijn koopdrempel, coins die hij niet koos, marktfases waar de Strategy Agent niet handelt) en kiest daaruit slim: vooral dicht bij de koopdrempel, waar nog weinig trades zijn en waar de echte uitkomsten beter waren dan verwacht. Wat in minstens 30 trades duidelijk slechter uitkwam, slaat hij over. Zo hoort de AI-trader ook hoe het afloopt bij kansen die hij anders afwijst, en leert hij waar zijn verwachting te optimistisch of te voorzichtig is. Met de kleinste inzet (€ 5), hooguit één verkennerspositie tegelijk (naast je gewone trades) en hooguit 8 per dag. Zijn trades zijn leervoorbeelden voor de leerserver, maar tellen niet mee voor de eisen voor live en het weekoverzicht van de paper-test. Je ziet ze op AI-chat als <b>Verkenner</b>.',
   'st-agentloss': 'Alleen live. Na zoveel verliezen op rij van de AI-trader koopt hij een tijd niets nieuws, om af te koelen (open posities worden gewoon bewaakt en verkocht). 0 = nooit pauzeren. Standaard 3. In paper pauzeert hij niet, maar koopt hij dan met de kleinste inzet.',
   'st-agentpause': 'Hoe lang de pauze na verliezen op rij duurt, gerekend vanaf de laatste verliestrade. Standaard 6 uur. Een wijziging geldt meteen, ook voor een pauze die al loopt.',
@@ -4113,7 +4149,7 @@ const HELP = {
   'st-agentvol': 'De leerserver meet per recept hoe het deed bij hoge, normale en lage volatiliteit (hoe onrustig de koers is vergeleken met normaal voor die coin). Aan: verloor het recept in de eindtests bij de huidige volatiliteit (minstens 30 trades, gemiddeld verlies na kosten), dan koopt de AI-trader niet, of gebruikt hij een ander toegestaan recept dat daar niet verloor. Uit: alleen de marktfase (trend) telt.',
   'r-ownstop': 'Posities van de AI-trader hebben een eigen noodstop uit het recept (vaak 8–10%); daarboven beslist het model zelf wanneer hij verkoopt. Aan: jouw stop-loss (hierboven) geldt ook voor die posities, en de strakste van de twee wint — ook voor de stop-order bij de beurs, die bij open posities naar het nieuwe niveau omhoog schuift. Uit: alleen de noodstop van het recept. Let op: het model leerde met zijn eigen, ruimere stop; met een strakke stop kan hij vaker uitgestopt worden bij een dip die later herstelt. De verkenner (paper) gebruikt altijd de noodstop.',
   'r-exstop': 'Alleen live. Na elke aankoop zet de bot ook een stop-loss-order bij Bitvavo op de noodstop van die positie. Die werkt ook als je server, internet of de bot uitvalt. Verkoopt de bot zelf, dan haalt hij die order eerst weg (Bitvavo houdt de coins anders vast). Ging de stop bij Bitvavo af terwijl de bot offline was, dan sluit de bot de positie daarna netjes af met de echte uitvoering. Lukt het plaatsen niet, dan bewaakt de bot de noodstop gewoon zelf en krijg je een melding.',
-  'st-agentsizing': 'Paper en live. Jouw inzet is het minimum, je <b>maximale inzet</b> (Instellingen → Risico) het plafond; staat die op 0 of gelijk aan je inzet, dan verandert er niets. Daartussen kiest de AI-trader per trade: meer naarmate zijn verwachting verder boven zijn koopdrempel ligt, zijn verwachtingen in de praktijk (laatste 30 trades) uitkwamen en het recept in deze marktfase het best was. Met minder dan 10 trades met een verwachting zet hij hooguit de helft van de ruimte in; na 2 verliezen op rij of als zijn trades verlies maakten alleen jouw inzet. Is het orderboek te dun voor de grotere order, dan jouw inzet. Nooit meer dan er vrij is (saldo, budgetplafond). Let op: met een grotere inzet verlies je bij een slechte trade ook meer, en dat telt mee voor de dagelijkse verlieslimiet en de verliesgrens bij eigen risico. Op AI-chat zie je per aankoop waarom hij dat bedrag koos; op Trainer → Live of grotere inzetten beter uitkomen.',
+  'st-agentsizing': 'Paper en live. Jouw inzet is het minimum, je <b>maximale inzet</b> (Instellingen → Risico) het plafond; staat die op 0 of gelijk aan je inzet, dan verandert er niets. Daartussen kiest de AI-trader per trade: meer naarmate zijn verwachting verder boven zijn koopdrempel ligt, zijn verwachtingen in de praktijk (laatste 30 trades) uitkwamen en het recept in deze marktfase het best was. Met minder dan 10 trades met een verwachting zet hij hooguit de helft van de ruimte in; na 2 verliezen op rij of als zijn trades verlies maakten alleen jouw inzet. Is het orderboek te dun voor de grotere order, dan jouw inzet. Nooit meer dan er vrij is (saldo, budgetplafond). Let op: met een grotere inzet verlies je bij een slechte trade ook meer, en dat telt mee voor de dagelijkse verlieslimiet en de verliesgrens bij eigen risico. Op AI-chat zie je per aankoop waarom hij dat bedrag koos; op AI &amp; leren → Instellingen → Live of grotere inzetten beter uitkomen.',
   'st-agentsmall': 'Alleen live. Aan: de AI-trader begint met de kleinste inzet (rond € 5,50, net genoeg om altijd te kunnen verkopen) tot hij live 20 trades met gemiddeld winst heeft, en de Risk Agent halveert de inzet als er voor de huidige marktfase nog weinig bewijs is. Uit: de AI-trader koopt live nooit kleiner dan je eigen inzet; de Risk Agent kan een aankoop nog wel tegenhouden. Je maximale inzet en je vrije saldo blijven de bovengrens. Een recept op eigen risico gebruikt altijd minstens je eigen inzet als dit uit staat.',
   'st-agentveto': 'Aan: elke aankoop van de AI-trader gaat eerst langs de AI-controleur (het taalmodel bij Instellingen → AI-controleur). Die kan nee zeggen, bijvoorbeeld bij slecht nieuws of een rare grafiek: een extra rem, maar hij kan ook goede trades tegenhouden. Uit: de AI-trader beslist helemaal zelf, sneller en zonder Groq-limieten, en leert ook van de trades die anders tegengehouden waren. Verkopen doet de AI-trader altijd zelf. De noodstop, dagelijkse verlieslimiet en orderboek-check blijven altijd gelden. Bij "Samenwerking AI + model" op de pagina Trainer zie je wie vaker gelijk had.',
   'st-mltrial': 'Alleen voor paper. Aan: de AI-trader (en bij de oude methode de proefstrategieën) handelt in paper ook als hij in de test nog geen winst maakte, zodat hij oefent en van zijn eigen trades leert. Uit: pas als hij in de test winst maakte. Live handelt hij hoe dan ook pas als hij alle eisen voor live haalt en jij het toestaat.',
