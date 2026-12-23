@@ -414,6 +414,11 @@
   .vb-curve { display:block; width:100%; margin:12px 0; }
   .vb-curve circle:hover { fill-opacity:1; }
   .vb-compare { border-top:1px solid var(--line); padding-top:12px; margin:12px 0 6px; }
+  .model-active { border:1px solid var(--line); border-radius:12px; padding:16px; overflow-wrap:anywhere; }
+  .model-active p { margin:8px 0; }
+  .model-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:12px; margin:14px 0; }
+  .model-metrics b { display:block; margin-top:4px; font-size:17px; }
+  .model-metrics .muted { font-size:12px; }
   #ln-trial { margin-bottom:16px; background:linear-gradient(115deg,var(--up-soft),transparent 70%),var(--panel); }
   #ln-trial progress { display:block; width:100%; margin:14px 0 6px; height:10px; accent-color:var(--up); }
   @media(max-width:950px){ .vb-grid { grid-template-columns:minmax(0,1fr); } .vb-card {padding:15px;} }
@@ -3476,6 +3481,22 @@ function learningCoinTable(rows, pc) {
   </details>`;
 }
 
+// Het register telt sessies, niet alleen nieuwe modellen; een rollback heeft geen eigen snapshot.
+function modelOverviewRows(versions, activeVersion) {
+  const sorted = [...versions].sort((a,b) => b.version-a.version);
+  const active = v => v.active || v.version === activeVersion;
+  const published = sorted.filter(v => v.decision === 'promoted' || active(v))
+    .sort((a,b) => Number(active(b))-Number(active(a)));
+  const rollbacks = sorted.filter(v => v.decision === 'rollback');
+  const seen = new Set();
+  const recent = sorted.filter(v => {
+    if (v.decision === 'rollback' || v.decision === 'promoted' || !v.metrics?.ok || !v.metrics?.test || !v.recipeKey || seen.has(v.recipeKey)) return false;
+    seen.add(v.recipeKey);
+    return true;
+  }).slice(0,5);
+  return { published, rollbacks, recent };
+}
+
 function renderLearning() {
   const d = lnData;
   if (!d) return;
@@ -3507,19 +3528,48 @@ function renderLearning() {
   ];
   $('ln-tiles').innerHTML = tiles.map(([k, v, sub, col, ic]) => `<div class="panel tile" style="--c:${col}"><div class="k">${k}${icon(ic)}</div><div class="v num">${v}</div><div class="s">${sub}</div></div>`).join('');
 
-  // 2. Modelprestaties: de gepromote versies naast elkaar (nieuwste eerst).
-  const promoted = versions.filter((v) => v.decision === 'promoted' || v.decision === 'rollback' || v.active).slice(0, 15);
+  // 2. Modelprestaties: echte publicaties, terugzetacties en nieuwe trainingen zijn verschillende zaken.
+  const { published, rollbacks, recent } = modelOverviewRows(versions, r.active);
   const m = tm;
   const regimes = (v) => {
     const br = { ...(m(v).byRegime ?? {}), ...Object.fromEntries(Object.entries(m(v).byVolatility ?? {}).map(([k, x]) => [`vol. ${k}`, x])) };
     return Object.entries(br).filter(([, x]) => x && x.trades).map(([k, x]) => `<span style="white-space:nowrap" title="${esc(k)}: ${x.trades} trades, ${x.winRate != null ? Math.round(x.winRate) + '% met winst' : ''}">${esc(k)} ${pc(x.avgPct)}</span>`).join(' · ') || '<span class="muted">–</span>';
   };
-  $('ln-model-hint').textContent = r.forward ? 'Vooruittoets · zie Overzicht' : 'Gedeeld modelregister';
+  const fold = (id, label, content) => `<details class="coin-fold gap" id="${id}"${$(id)?.open ? ' open' : ''}><summary>${label}</summary>${content}</details>`;
+  const f = r.forward?.active === r.active ? r.forward : null;
+  const pr = active?.probation;
+  const probation = pr?.status === 'proef' ? `Op proef · ${pr.trades ?? 0}/${pr.need ?? r.thresholds?.probationTrades ?? 30} trades · ${pc(pr.avgPct)} gemiddeld`
+    : pr?.status ? esc(pr.status) : 'Geen proefstatus bekend';
+  const reason = r.pinned != null ? `Vastgezet op v${esc(r.pinned)}; automatische promotie staat stil.`
+    : f?.status === 'waiting' ? `Vaste vooruittoets loopt tot ${trialTime(f.end)}. Nieuwere trainingen veranderen deze test niet.`
+    : last?.reason ? esc(last.reason) : 'Nog geen reden beschikbaar.';
+  $('ln-model-hint').textContent = 'Actief model · nieuwe trainingen · historie';
   $('ln-models').innerHTML = !regOk
     ? `<p class="muted" style="margin:0">${esc(r.error ? `Modelversies niet op te halen: ${r.error}. Is de leerserver bijgewerkt?` : r.reason ?? 'Geen leerserver gekoppeld.')}</p>`
-    : `<p class="muted" style="margin:0 0 8px;font-size:13.5px">De eindtest toont een gesimuleerde portefeuille. Bij een vooruittoets krijgen de actieve versie en de uitdagers dezelfde nieuwe periode. De uitkomst staat onder Overzicht. Live-toelating beheer je per recept onder AI &amp; leren → Instellingen.</p>
-      <div class="scroll">${table(promoted, [
-        ['Versie', (v) => `<b>v${v.version}</b>${v.active ? ' <span class="badge ok">actief</span>' : ''}${r.pinned === v.version ? ' <span class="badge wait">vast</span>' : ''}`],
+    : `<section class="model-active">
+      <div class="vb-line"><strong>${active ? 'v'+esc(active.version) : 'Geen actief model'}</strong>${active ? '<span class="badge ok">actief</span>' : ''}</div>
+      <p>${esc(active?.recipeText ?? active?.publishedKey ?? active?.recipeKey ?? '–')}</p>
+      <div class="model-metrics">
+        <div><span class="muted">Eindtest per trade</span><b>${pc(m(active).avgPct)}</b></div>
+        <div><span class="muted">Winstfactor</span><b>${nl(m(active).profitFactor)}</b></div>
+        <div><span class="muted">Max. terugval</span><b>${m(active).maxDrawdownPct == null ? '–' : nl(-m(active).maxDrawdownPct,1)+'%'}</b></div>
+        <div><span class="muted">Proefperiode</span><b>${probation}</b></div>
+      </div>
+      <p class="muted">${reason}</p>
+      ${f ? `<div class="gap"><b>Vastgezette uitdagers</b><ul>${(f.keys?.length ? f.keys : [f.key]).map((key,i) => `<li>${esc(key ?? '–')}${(f.candidates?.[i]?.trainedAt ?? (key === f.key ? f.trainedAt : null)) ? ' · getraind '+when(f.candidates?.[i]?.trainedAt ?? f.trainedAt) : ''}</li>`).join('')}</ul>
+        ${trialStandings(f) || '<p class="muted">Nog geen volledige resultaten beschikbaar; zie Overzicht voor de voortgang.</p>'}</div>` : ''}
+      </section>
+      <div class="sub-h gap">Nieuwste geteste trainingen per recept</div>
+      <p class="muted">Leerronden zijn geen gepubliceerde modellen. Eindtests kunnen verschillende perioden hebben; alleen een geslaagde vooruittoets kan aantonen dat een uitdager beter is.</p>
+      <div class="scroll">${table(recent, [
+        ['Ronde', v => `v${esc(v.version)}<div class="muted">${when(v.at)}</div>`],
+        ['Recept', v => esc(v.recipeText ?? v.recipeKey ?? '–')],
+        ['Per trade', v => pc(m(v).avgPct), 'r'],
+        ['Winstfactor', v => nl(m(v).profitFactor), 'r'],
+        ['Besluit', v => `${badge(v.decision)}<div class="muted">${esc(v.reason ?? '')}</div>`],
+      ], 'Nog geen nieuwe geëvalueerde trainingen.', 'cpu')}</div>
+      ${fold('ln-published-fold', `Gepubliceerde modellen (${published.length}) · volledige eindtestdetails`, `      <div class="scroll">${table(published, [
+        ['Versie', (v) => `<b>v${v.version}</b>${v.active || v.version === r.active ? ' <span class="badge ok">actief</span>' : ''}${r.pinned === v.version ? ' <span class="badge wait">vast</span>' : ''}`],
         ['Proef', (v) => { const pr = v.probation; if (!pr?.status) return '<span class="muted">–</span>';
           const b = { proef: ['wait', 'op proef'], geslaagd: ['ok', 'geslaagd'], mislukt: ['bad', 'mislukt'] }[pr.status] ?? ['soft', pr.status];
           return `<span class="badge ${b[0]}" title="${esc(pr.reason ?? '')}">${b[1]}</span><div class="muted" style="font-size:12px">${pr.trades ?? 0} trades · ${pc(pr.avgPct)}</div>`; }],
@@ -3536,9 +3586,15 @@ function renderLearning() {
         ['Gem. winst / verlies', (v) => `${pc(m(v).avgWinPct)} / ${pc(m(v).avgLossPct)}`, 'r'],
         ['Per marktomstandigheid', regimes],
         // Terugzetten ook hier: in de trainingsgeschiedenis (laatste 60 rondes) staan de gekozen versies vaak niet meer.
-        ['', (v) => d.isAdmin && v.hasSnapshot && !v.active ? `<button class="btn sm" type="button" data-ln-rollback="${v.version}">Terugzetten</button>` : ''],
-      ], 'Nog geen gepromote modelversies.', 'target')}</div>`
-;
+        ['', (v) => d.isAdmin && v.hasSnapshot && !v.active && v.version !== r.active ? `<button class="btn sm" type="button" data-ln-rollback="${v.version}">Terugzetten</button>` : ''],
+      ], 'Nog geen gepromote modelversies.', 'target')}</div>`)}
+      ${fold('ln-rollback-fold', `Terugzetgeschiedenis (${rollbacks.length})`, `<div class="scroll">${table(rollbacks, [
+        ['Wanneer', v => when(v.at)],
+        ['Registratie', v => 'v'+esc(v.version)],
+        ['Hersteld model', v => v.restoredVersion == null ? '–' : 'v'+esc(v.restoredVersion)],
+        ['Reden', v => esc(v.reason ?? '–')],
+      ], 'Nog geen terugzettingen.', 'history')}</div>`)}
+      <p class="help">Terugzettingen herstellen een bestaand model en zijn geen nieuwe training. Live-toelating blijft onder AI &amp; leren → Instellingen.</p>`;
 
   if (regOk) practiceRender(versions, nl, pc);
   else { $('ln-pv').hidden = true; $('ln-practice').innerHTML = '<p class="muted" style="margin:0">Niet beschikbaar.</p>'; }

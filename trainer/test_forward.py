@@ -91,6 +91,34 @@ class Forward(unittest.TestCase):
                 server.forward_work()
             self.assertEqual(server.read_json('forward.json',{})['status'], 'failed')
 
+    def test_incomplete_challenger_cannot_block_valid_challenger_after_retry(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(server,'DATA',d):
+            job = dict(id='trial', status='waiting', start=START, end=START+28*forward.DAY,
+                       settings=dict(SET, confidence=.975), keys=['B','C'])
+            server.write_json('forward.json', job)
+            server.write_json('forward-models.json', dict(id='trial', champion=model(), challenger=model('broken'),
+                                                          others=[model('valid')]))
+            a = dict(days=[.1]*28, trades=60, net=3, drawdown=2, wins=4, losses=1)
+            b = dict(a, days=[.2]*28, net=6, wins=7)
+            def replay(m, fetch, start, settings):
+                self.assertEqual(settings['confidence'], .975)
+                if m['meta']['trainedAt'] == 'broken':
+                    raise ValueError('missing candles')
+                return b if m['meta']['trainedAt'] == 'valid' else a
+            with patch.object(forward, 'replay', side_effect=replay):
+                with patch.object(server.time, 'time', return_value=job['end']/1000):
+                    server.forward_work()
+                self.assertEqual(server.read_json('forward.json', {})['status'], 'waiting')
+                with patch.object(server.time, 'time', return_value=(job['end']+forward.DAY)/1000):
+                    server.forward_work()
+                result = server.read_json('forward.json', {})
+                self.assertEqual(result['status'], 'passed')
+                self.assertEqual(result['winner'], 1)
+                self.assertEqual(result['trainedAt'], 'valid')
+                self.assertTrue(result['comparisons'][0]['incomplete'])
+                self.assertFalse(result['comparisons'][0]['passed'])
+                self.assertTrue(result['comparisons'][1]['passed'])
+
     def test_feedback_retry(self):
         with tempfile.TemporaryDirectory() as d, patch.object(server,'DATA',d):
             item = dict(openedAt='2026-01-02T00:00:00Z', closedAt='2026-01-02T02:00:00Z',

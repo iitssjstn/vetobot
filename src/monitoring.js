@@ -80,7 +80,9 @@ export function createMonitoring({ users, manager }) {
           cost: numbers(a.costs,['configured','default']), historicalCalibration: numbers(a.historicalCalibration,['expectedPct','actualPct','stressAvgPct','n']),
           recipes: list(a.recipes).slice(0,30).map(r => ({ key: token(r.key), status: token(r.status), validation: numbers(r.score,['avg','tested','trades','edge','drawdown']), test: testMetrics(r.last?.test) })) } : null,
         active: num(registry?.active), pinned: num(registry?.pinned), forward: comparison(registry?.forward), lastForward: comparison(registry?.lastForward),
-        versions: list(registry?.versions).filter(v => v.active || v.version === registry.active || ['promoted','rollback'].includes(v.decision)).sort((a,b) => Number(Boolean(b.active || b.version === registry.active))-Number(Boolean(a.active || a.version === registry.active)) || b.version-a.version).slice(0,15).map(version),
+        versions: list(registry?.versions).filter(v => v.active || v.version === registry.active || v.decision === 'promoted').sort((a,b) => Number(Boolean(b.active || b.version === registry.active))-Number(Boolean(a.active || a.version === registry.active)) || b.version-a.version).slice(0,15).map(version),
+        rollbacks: list(registry?.versions).filter(v => v.decision === 'rollback').sort((a,b) => b.version-a.version).slice(0,15)
+          .map(v => ({ version: num(v.version), restoredVersion: num(v.restoredVersion), at: date(v.at) })),
         feedbackQueued: num(manager.feedbackQueue?.length), feedbackError: Boolean(manager.ml?.feedbackError), feedbackSentAt: date(manager.ml?.feedbackSentAt) };
       cached = { at: Date.now(), value: result };
       return result;
