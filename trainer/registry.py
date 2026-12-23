@@ -359,8 +359,13 @@ class Registry:
             # laatste `limit` sessies (anders toont het dashboard "nog geen gepromote modelversies" en geen praktijk).
             seen = {r[0] for r in rows}
             key = [act] if act is not None else []
-            extra = db.execute(f"SELECT {self._COLS} FROM sessions WHERE (decision IN ('promoted', 'rollback')"
-                               f"{' OR version = ?' if key else ''}) ORDER BY version DESC LIMIT 200", key).fetchall()
+            extra = db.execute(f"SELECT {self._COLS} FROM sessions WHERE decision IN ('promoted', 'rollback')"
+                               " ORDER BY version DESC LIMIT 200").fetchall()
+            # De actieve versie valt niet onder de limiet van historische gebeurtenissen.
+            if key and act not in seen and all(r[0] != act for r in extra):
+                active_row = db.execute(f"SELECT {self._COLS} FROM sessions WHERE version = ?", key).fetchone()
+                if active_row:
+                    extra.append(active_row)
             rows = sorted(list(rows) + [r for r in extra if r[0] not in seen], key=lambda r: r[0], reverse=True)
             versions = [self._row(r, act) for r in rows]
             total = self._get(db, 'sessions', None)

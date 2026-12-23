@@ -17,7 +17,7 @@ test('monitoring: trainer snapshot caches reads and projects fields, even with s
       return { data: { config: { secret: confidential }, agent: { rounds: 42, tried: 3, possible: 10, config: { efficient: true, token: confidential }, costs: { configured: 0.4 }, progress: { text: confidential } } } };
     },
     learningRegistry: async () => ({ available: true, active: 7, forward: { status: 'waiting', error: confidential, active: 7 },
-      versions: [{ version: 7, active: true, reason: confidential, metrics: { test: { avgPct: 0.2, secret: confidential } } }] }),
+      versions: [{ version: 8, decision:'rollback', restoredVersion:7, reason:confidential }, { version: 7, active: true, reason: confidential, metrics: { test: { avgPct: 0.2, secret: confidential } } }] }),
     learnCheck: async () => ({ verdict: { key: 'learning', detail: confidential }, checks: [{ key: 'training', status: 'warn', text: confidential }] }) };
   const get = createMonitoring({ users: { admin: { id: 'owner' } }, manager });
   const [a,b] = await Promise.all([get(), get()]);
@@ -26,6 +26,8 @@ test('monitoring: trainer snapshot caches reads and projects fields, even with s
   assert.equal(b.trainer.active, 7);
   assert.equal(a.trainer.forward.incomplete, true);
   assert.equal(a.trainer.versions[0].test.avgPct, 0.2);
+  assert.equal(a.trainer.versions.length, 1);
+  assert.deepEqual(a.trainer.rollbacks, [{ version:8, restoredVersion:7, at:null }]);
   assert.equal(a.learning.checks[0].status, 'warn');
   assert.equal(a.health.problems[0].key, 'scheduler');
   assert.ok(!JSON.stringify(a).includes(confidential));

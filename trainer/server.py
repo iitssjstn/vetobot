@@ -1668,6 +1668,10 @@ def forward_choice(active, version, board, data, cfg, cooling, th):
                    until=time.strftime('%Y-%m-%d UTC', time.gmtime(end/1000)), status='waiting',
                    settings=settings, id=secrets.token_hex(12))
         job['keys'] = list(candidates)
+        job['candidates'] = [
+            {'key': k, 'trainedAt': m['meta']['trainedAt'], 'timeframe': m.get('timeframe')}
+            for k, m in candidates.items()
+        ]
         job['settings']['confidence'] = 1-(1-settings['confidence'])/len(candidates)
         write_json('forward-models.json', dict(id=job['id'], champion=active, challenger=candidate,
                                                others=list(candidates.values())[1:]))
@@ -1735,13 +1739,26 @@ def forward_work():
         a = forward.replay(models['champion'], fetch, job['start'], job['settings'])
         results = []
         for candidate in challengers:
-            b = forward.replay(candidate, fetch, job['start'], job['settings'])
-            results.append(forward.compare(a, b, job['settings']))
-        winner = max(range(len(results)), key=lambda i: (results[i]['passed'], results[i]['lowerDelta']))
+            try:
+                b = forward.replay(candidate, fetch, job['start'], job['settings'])
+                results.append(forward.compare(a, b, job['settings']))
+            except Exception as exc:
+                # Eerst de gewone herstelperiode benutten. Daarna mag een onvolledige
+                # uitdager nooit promoveren, maar wel de andere geldige toetsen ongemoeid laten.
+                # De bij aanvang vastgezette (Bonferroni-gecorrigeerde) confidence blijft gelijk.
+                if now-job['end'] < forward.DAY:
+                    raise
+                log(f'Vooruittoets: uitdager onvolledig: {exc}')
+                results.append(dict(passed=False, incomplete=True, lowerDelta=None,
+                                    reasons=['Onvolledige gegevens voor deze uitdager; niet beoordeeld.']))
+        valid = [i for i, r in enumerate(results) if not r.get('incomplete')]
+        if not valid:
+            raise ValueError('geen volledige uitdager')
+        winner = max(valid, key=lambda i: (results[i]['passed'], results[i]['lowerDelta']))
         result = results[winner]
         job.update(winner=winner, key=keys[winner], trainedAt=challengers[winner]['meta']['trainedAt'],
                    comparisons=[dict(key=k, passed=r['passed'], lowerDelta=r['lowerDelta'],
-                                     reasons=r.get('reasons', []),
+                                     incomplete=bool(r.get('incomplete')), reasons=r.get('reasons', []),
                                      **{field: r.get('challenger', {}).get(field) for field in ('net','trades','drawdown')})
                                 for k,r in zip(keys, results)])
         job.update(status='passed' if result['passed'] else 'failed', result=result,

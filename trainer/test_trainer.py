@@ -1670,6 +1670,14 @@ class Registry(unittest.TestCase):
         self.assertEqual(vs, sorted(vs, reverse=True))
         self.assertEqual(len(vs), 4)
 
+    def test_summary_keeps_active_beyond_publication_history_limit(self):
+        r1 = self.reg.record(self.rec('promoted'), snapshot={'recipeKey':'A','entry':1,'exit':2})
+        for _ in range(201):
+            self.reg.record(self.rec('rollback'))
+        out = self.reg.summary(3)
+        active = [v for v in out['versions'] if v['active']]
+        self.assertEqual([v['version'] for v in active], [r1['version']])
+
     def test_versions_snapshots_and_summary(self):
         r1 = self.reg.record(self.rec('promoted'), snapshot={'recipeKey': 'A', 'entry': 1, 'exit': 2})
         r2 = self.reg.record(self.rec('rejected'))
